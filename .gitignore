@@ -1,0 +1,26 @@
+# macOS & Xcode
+.DS_Store
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+macos-app/.build/
+macos-app/.swiftpm/
+macos-app/DerivedData/
+*.xcuserstate
+*.dSYM.zip
+*.dSYM
+
+# Android & Gradle
+android-companion/.gradle/
+android-companion/build/
+android-companion/app/build/
+android-companion/local.properties
+android-companion/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Misc
+*.log
+.env
