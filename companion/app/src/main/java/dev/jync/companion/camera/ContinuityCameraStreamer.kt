@@ -65,6 +65,8 @@ class ContinuityCameraStreamer(
     @Volatile
     private var previewSurface: Surface? = null
 
+    private var activeSessionPreviewSurface: Surface? = null
+
     @Volatile
     private var lastCodecConfig: ByteArray? = null
 
@@ -217,9 +219,13 @@ class ContinuityCameraStreamer(
 
         val targets = mutableListOf(encSurface)
         val uiSurface = previewSurface
-        if (uiSurface != null && uiSurface.isValid) {
+        val attachedPreview = if (uiSurface != null && uiSurface.isValid) {
             targets.add(uiSurface)
+            uiSurface
+        } else {
+            null
         }
+        activeSessionPreviewSurface = attachedPreview
 
         try {
             device.createCaptureSession(
@@ -250,7 +256,7 @@ class ContinuityCameraStreamer(
         try {
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(encSurface)
-                val uiSurface = previewSurface
+                val uiSurface = activeSessionPreviewSurface
                 if (uiSurface != null && uiSurface.isValid) {
                     addTarget(uiSurface)
                 }
