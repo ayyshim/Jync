@@ -209,17 +209,18 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     }
 
     private func injectGesture(_ gesture: MacGestureKind) {
+        let arrowCtrlFlags: CGEventFlags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
         switch gesture {
         case .missionControl:
-            postKeyCombo(keyCode: 126, flags: .maskControl) // Ctrl + Up
+            postKeyCombo(keyCode: 126, flags: arrowCtrlFlags) // Ctrl + Up
         case .appExpose:
-            postKeyCombo(keyCode: 125, flags: .maskControl) // Ctrl + Down
+            postKeyCombo(keyCode: 125, flags: arrowCtrlFlags) // Ctrl + Down
         case .spaceLeft:
-            postKeyCombo(keyCode: 123, flags: .maskControl) // Ctrl + Left
+            postKeyCombo(keyCode: 123, flags: arrowCtrlFlags) // Ctrl + Left
         case .spaceRight:
-            postKeyCombo(keyCode: 124, flags: .maskControl) // Ctrl + Right
+            postKeyCombo(keyCode: 124, flags: arrowCtrlFlags) // Ctrl + Right
         case .showDesktop:
-            postKeyCombo(keyCode: 103, flags: [])           // F11
+            postKeyCombo(keyCode: 103, flags: [.maskSecondaryFn]) // F11
         case .launchpad:
             postKeyCombo(keyCode: 49, flags: .maskCommand)  // Cmd + Space (Spotlight/Launch)
         case .zoomIn:

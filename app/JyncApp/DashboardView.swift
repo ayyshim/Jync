@@ -1004,6 +1004,29 @@ private struct DeckStageView: View {
                     .foregroundColor(.white.opacity(0.60))
             }
 
+            if !deck.accessibilityGranted {
+                HStack(spacing: 10) {
+                    Image(systemName: "hand.raised.fill")
+                        .foregroundColor(.orange)
+                    Text("Accessibility permission is required to minimize, maximize, and toggle fullscreen on Mac windows.")
+                        .font(.system(size: 12))
+                        .foregroundColor(.white.opacity(0.85))
+                    Spacer()
+                    Button("Grant Access") {
+                        deck.openAccessibilitySettings()
+                    }
+                    .buttonStyle(SoftPillButtonStyle())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.orange.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                )
+            }
+
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(filteredMacApps) { app in
