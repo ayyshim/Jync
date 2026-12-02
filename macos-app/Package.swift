@@ -7,12 +7,18 @@ let package = Package(
         .macOS(.v13)
     ],
     products: [
-        .library(name: "Multiplexer", targets: ["Multiplexer"])
+        .library(name: "Multiplexer", targets: ["Multiplexer"]),
+        .library(name: "ADBManager", targets: ["ADBManager"])
     ],
     targets: [
         .target(
             name: "Multiplexer",
             path: "Multiplexer"
+        ),
+        .target(
+            name: "ADBManager",
+            dependencies: ["Multiplexer"],
+            path: "ADBManager"
         )
     ]
 )
