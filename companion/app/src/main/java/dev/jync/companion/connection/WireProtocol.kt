@@ -8,7 +8,7 @@ import java.nio.ByteOrder
 
 /**
  * Shared 12-byte big-endian multiplexed wire protocol matching `protocol/README.md`
- * and `macos-app/Multiplexer/WireFrame.swift`.
+ * and `app/Multiplexer/WireFrame.swift`.
  */
 object WireProtocol {
     const val MAGIC_0: Byte = 0x4A // 'J'

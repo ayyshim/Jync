@@ -2,21 +2,21 @@
 .DS_Store
 *.xcodeproj/xcuserdata/
 *.xcworkspace/xcuserdata/
-macos-app/.build/
-macos-app/.swiftpm/
-macos-app/DerivedData/
-macos-app/dist/
-macos-app/*.xcodeproj/
+app/.build/
+app/.swiftpm/
+app/DerivedData/
+app/dist/
+app/*.xcodeproj/
 *.xcuserstate
 *.dSYM.zip
 *.dSYM
 
 # Android & Gradle
-android-companion/.gradle/
-android-companion/build/
-android-companion/app/build/
-android-companion/local.properties
-android-companion/.idea/
+companion/.gradle/
+companion/build/
+companion/app/build/
+companion/local.properties
+companion/.idea/
 *.iml
 *.apk
 *.aab
