@@ -10,7 +10,10 @@ let package = Package(
         .library(name: "Multiplexer", targets: ["Multiplexer"]),
         .library(name: "ADBManager", targets: ["ADBManager"]),
         .library(name: "StreamDecoder", targets: ["StreamDecoder"]),
-        .library(name: "WindowManager", targets: ["WindowManager"])
+        .library(name: "WindowManager", targets: ["WindowManager"]),
+        .library(name: "NotificationBridge", targets: ["NotificationBridge"]),
+        .library(name: "CameraExtension", targets: ["CameraExtension"]),
+        .library(name: "RemoteInputInjector", targets: ["RemoteInputInjector"])
     ],
     targets: [
         .target(
@@ -31,6 +34,21 @@ let package = Package(
             name: "WindowManager",
             dependencies: ["Multiplexer", "StreamDecoder"],
             path: "WindowManager"
+        ),
+        .target(
+            name: "NotificationBridge",
+            dependencies: ["Multiplexer"],
+            path: "NotificationBridge"
+        ),
+        .target(
+            name: "CameraExtension",
+            dependencies: ["Multiplexer", "StreamDecoder"],
+            path: "CameraExtension"
+        ),
+        .target(
+            name: "RemoteInputInjector",
+            dependencies: ["Multiplexer"],
+            path: "RemoteInputInjector"
         )
     ]
 )
