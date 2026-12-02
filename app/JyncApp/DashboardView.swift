@@ -32,7 +32,8 @@ struct DashboardView: View {
     // MARK: - Tab 1: Wireless ADB Discovery & Pairing
 
     private var pairingTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Wireless ADB & Multiplexed Tunnel")
@@ -44,6 +45,48 @@ struct DashboardView: View {
                 Spacer()
                 Button("Refresh") {
                     Task { await coordinator.adb.refreshDevices() }
+                }
+            }
+
+            GroupBox("Connected ADB Devices (USB or Wireless)") {
+                if coordinator.adb.devices.isEmpty {
+                    Text("No devices reported by `adb devices` yet. Connect over USB or pair via Wireless Debugging below.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(coordinator.adb.devices) { device in
+                            HStack {
+                                Circle()
+                                    .fill(device.isOnline ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(device.displayName).font(.subheadline.weight(.medium))
+                                    Text("\(device.serial) · \(device.state)")
+                                        .font(.caption.monospaced())
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Button("Connect Tunnel") {
+                                    Task {
+                                        do {
+                                            try await coordinator.adb.establishTunnel(for: device)
+                                            statusBanner = "Tunnel active for \(device.displayName)"
+                                        } catch {
+                                            statusBanner = error.localizedDescription
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(!device.isOnline)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                    .padding(6)
                 }
             }
 
@@ -153,8 +196,8 @@ struct DashboardView: View {
                     .font(.caption.monospaced())
                     .foregroundColor(.secondary)
             }
-
-            Spacer()
+            }
+            .padding(.trailing, 4)
         }
     }
 

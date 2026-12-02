@@ -44,8 +44,6 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Jync discovers Android devices running Wireless Debugging on your local network.</string>
     <key>NSBonjourServices</key>
