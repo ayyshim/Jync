@@ -1,0 +1,55 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <!-- Left Upper Wing -->
+    <path
+        android:fillColor="#6366F1"
+        android:pathData="M244,248 C218,176 156,112 104,124 C70,132 68,188 94,234 C118,276 176,284 244,264 Z" />
+    <!-- Left Lower Wing -->
+    <path
+        android:fillColor="#4F46E5"
+        android:pathData="M244,272 C192,276 124,294 114,344 C106,382 146,402 184,382 C214,366 236,322 246,286 Z" />
+
+    <!-- Right Upper Wing -->
+    <path
+        android:fillColor="#06B6D4"
+        android:pathData="M268,248 C294,176 356,112 408,124 C442,132 444,188 418,234 C394,276 336,284 268,264 Z" />
+    <!-- Right Lower Wing -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M268,272 C320,276 388,294 398,344 C406,382 366,402 328,382 C298,366 276,322 266,286 Z" />
+
+    <!-- Inner Accents -->
+    <path
+        android:fillColor="#38FFFFFF"
+        android:pathData="M152,174 A22,22 0 1,0 152,218 A22,22 0 1,0 152,174 Z" />
+    <path
+        android:fillColor="#38FFFFFF"
+        android:pathData="M360,174 A22,22 0 1,0 360,218 A22,22 0 1,0 360,174 Z" />
+
+    <!-- Antennae -->
+    <path
+        android:pathData="M248,184 C236,152 218,134 198,130"
+        android:strokeWidth="10"
+        android:strokeColor="#E2E8F0"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M264,184 C276,152 294,134 314,130"
+        android:strokeWidth="10"
+        android:strokeColor="#E2E8F0"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#818CF8"
+        android:pathData="M195,121 A8,8 0 1,0 195,137 A8,8 0 1,0 195,121 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M317,121 A8,8 0 1,0 317,137 A8,8 0 1,0 317,121 Z" />
+
+    <!-- Body -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M256,174 C264,174 270,180 270,188 L270,356 C270,364 264,370 256,370 C248,370 242,364 242,356 L242,188 C242,180 248,174 256,174 Z" />
+</vector>
