@@ -1,0 +1,116 @@
+import XCTest
+import CoreGraphics
+@testable import Multiplexer
+@testable import ADBManager
+@testable import StreamDecoder
+@testable import RemoteInputInjector
+
+final class JyncProtocolTests: XCTestCase {
+
+    func testWireFrameRoundTripAndFragmentedParsing() throws {
+        let frame1 = WireFrame(
+            channel: .control,
+            type: ControlOpcode.hello.rawValue,
+            sequence: 7,
+            payload: Data("{\"protocolVersion\":1}".utf8)
+        )
+        let frame2 = WireFrame(
+            channel: .input,
+            type: InputOpcode.macMouseMove.rawValue,
+            sequence: 8,
+            payload: MacMouseMoveEvent(dx: -12, dy: 24).encode()
+        )
+
+        var combined = frame1.encode()
+        combined.append(frame2.encode())
+
+        // Feed byte-by-byte to verify partial reads and coalesced frames.
+        var parser = WireFrameParser()
+        var decoded: [WireFrame] = []
+        for byte in combined {
+            parser.append(Data([byte]))
+            decoded.append(contentsOf: try parser.nextFrames())
+        }
+
+        XCTAssertEqual(decoded, [frame1, frame2])
+    }
+
+    func testWireFrameRejectsInvalidMagic() {
+        var parser = WireFrameParser()
+        parser.append(Data([0x00, 0x00, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 1]))
+        XCTAssertThrowsError(try parser.nextFrames()) { error in
+            XCTAssertEqual(error as? WireFrameError, .invalidMagic(0x00, 0x00))
+        }
+    }
+
+    func testBinaryInputCodecs() {
+        let touch = AndroidTouchEvent(action: .move, normX: 32768, normY: 16384)
+        XCTAssertEqual(touch.encode().count, 5)
+        XCTAssertEqual(AndroidTouchEvent.decode(from: touch.encode()), touch)
+
+        let scroll = AndroidScrollEvent(normX: 1000, normY: 2000, dx: -15, dy: 40)
+        XCTAssertEqual(scroll.encode().count, 8)
+        XCTAssertEqual(AndroidScrollEvent.decode(from: scroll.encode()), scroll)
+
+        let move = MacMouseMoveEvent(dx: -320, dy: 512)
+        XCTAssertEqual(move.encode().count, 4)
+        XCTAssertEqual(MacMouseMoveEvent.decode(from: move.encode()), move)
+
+        let click = MacMouseButtonEvent(button: .right, state: .click)
+        XCTAssertEqual(click.encode(), Data([1, 2]))
+        XCTAssertEqual(MacMouseButtonEvent.decode(from: click.encode()), click)
+
+        let macScroll = MacScrollEvent(dx: 4, dy: -28)
+        XCTAssertEqual(MacScrollEvent.decode(from: macScroll.encode()), macScroll)
+
+        let key = MacKeyEvent(state: .press, keyCode: 49, modifiers: [.command, .shift])
+        XCTAssertEqual(key.encode().count, 5)
+        XCTAssertEqual(MacKeyEvent.decode(from: key.encode()), key)
+    }
+
+    func testVideoPacketRoundTrip() {
+        let annexB = Data([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84])
+        let packet = VideoPacket(ptsUs: 123_456_789, annexBData: annexB)
+        let decoded = VideoPacket.decode(from: packet.encode())
+        XCTAssertEqual(decoded, packet)
+    }
+
+    func testAnnexBParserSplitsAndPacksAVCC() {
+        // 4-byte start code SPS (0x67) + 3-byte start code PPS (0x68) + IDR (0x65)
+        let stream = Data([
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E,
+            0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x65, 0xAA, 0xBB
+        ])
+        let units = AnnexBParser.splitNALUnits(stream)
+        XCTAssertEqual(units.count, 3)
+        XCTAssertEqual(units[0].h264Type, 7)
+        XCTAssertEqual(units[1].h264Type, 8)
+        XCTAssertEqual(units[2].h264Type, 5)
+
+        let avcc = AnnexBParser.packLengthPrefixed([units[2]])
+        XCTAssertEqual(avcc, Data([0x00, 0x00, 0x00, 0x03, 0x65, 0xAA, 0xBB]))
+    }
+
+    func testADBDeviceParser() {
+        let sample = """
+        List of devices attached
+        192.168.1.42:37891     device product:caiman model:Pixel_9_Pro device:caiman transport_id:4
+        adb-39181FDH-abc._adb-tls-connect._tcp unauthorized transport_id:5
+        """
+        let devices = ADBDeviceParser.parse(output: sample)
+        XCTAssertEqual(devices.count, 2)
+        XCTAssertEqual(devices[0].serial, "192.168.1.42:37891")
+        XCTAssertTrue(devices[0].isOnline)
+        XCTAssertEqual(devices[0].displayName, "Pixel 9 Pro")
+        XCTAssertFalse(devices[1].isOnline)
+    }
+
+    func testCGEventModifierMapping() {
+        let flags = RemoteInputInjector.cgEventFlags(for: [.command, .option])
+        XCTAssertTrue(flags.contains(.maskCommand))
+        XCTAssertTrue(flags.contains(.maskAlternate))
+        XCTAssertFalse(flags.contains(.maskShift))
+        XCTAssertFalse(flags.contains(.maskControl))
+    }
+}

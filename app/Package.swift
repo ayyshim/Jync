@@ -70,6 +70,16 @@ let package = Package(
             dependencies: ["CameraExtension"],
             path: "Extensions/JyncCameraExtension",
             exclude: ["Info.plist", "JyncCameraExtension.entitlements"]
+        ),
+        .testTarget(
+            name: "JyncTests",
+            dependencies: [
+                "Multiplexer",
+                "ADBManager",
+                "StreamDecoder",
+                "RemoteInputInjector"
+            ],
+            path: "Tests/JyncTests"
         )
     ]
 )
