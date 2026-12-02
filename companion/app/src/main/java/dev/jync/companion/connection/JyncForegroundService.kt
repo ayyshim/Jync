@@ -1,0 +1,310 @@
+package dev.jync.companion.connection
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import dev.jync.companion.camera.ContinuityCameraState
+import dev.jync.companion.camera.ContinuityCameraStreamer
+import dev.jync.companion.input.JyncAccessibilityService
+import dev.jync.companion.notifications.JyncNotificationListenerService
+import dev.jync.companion.streaming.AppCatalogProvider
+import dev.jync.companion.streaming.ScreenStreamer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/**
+ * Persistent foreground service owning the `jync_mux` local socket server,
+ * screen streaming (`MediaProjection`), Continuity Camera (`CameraX`), and channel dispatch.
+ */
+class JyncForegroundService : LifecycleService() {
+
+    companion object {
+        private const val TAG = "JyncService"
+        private const val CHANNEL_ID = "jync_continuity_service"
+        private const val NOTIF_ID = 1001
+
+        const val ACTION_START = "dev.jync.companion.ACTION_START"
+        const val ACTION_SET_PROJECTION = "dev.jync.companion.ACTION_SET_PROJECTION"
+        const val ACTION_STOP = "dev.jync.companion.ACTION_STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+
+        @Volatile
+        var instance: JyncForegroundService? = null
+            private set
+
+        private val _screenConsentGranted = MutableStateFlow(false)
+        val screenConsentGranted: StateFlow<Boolean> = _screenConsentGranted.asStateFlow()
+
+        private val _screenStreaming = MutableStateFlow(false)
+        val screenStreaming: StateFlow<Boolean> = _screenStreaming.asStateFlow()
+
+        private val _cameraState = MutableStateFlow(ContinuityCameraState())
+        val cameraState: StateFlow<ContinuityCameraState> = _cameraState.asStateFlow()
+
+        fun start(context: Context) {
+            val intent = Intent(context, JyncForegroundService::class.java).setAction(ACTION_START)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun provideMediaProjection(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context, JyncForegroundService::class.java).apply {
+                action = ACTION_SET_PROJECTION
+                putExtra(EXTRA_RESULT_CODE, resultCode)
+                putExtra(EXTRA_RESULT_DATA, data)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var screenStreamer: ScreenStreamer
+    private lateinit var appCatalog: AppCatalogProvider
+    private lateinit var cameraStreamer: ContinuityCameraStreamer
+
+    private var mediaProjection: MediaProjection? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        createNotificationChannel()
+        promoteForeground(includeMediaProjection = false, includeCamera = false)
+
+        screenStreamer = ScreenStreamer(this)
+        appCatalog = AppCatalogProvider(this)
+        cameraStreamer = ContinuityCameraStreamer(this, this)
+
+        serviceScope.launch {
+            cameraStreamer.state.collect { _cameraState.value = it }
+        }
+
+        MuxServer.onClientConnected = { sendHello() }
+        MuxServer.onClientDisconnected = {
+            screenStreamer.stop()
+            _screenStreaming.value = false
+            cameraStreamer.stop()
+        }
+
+        MuxServer.registerHandler(WireProtocol.Channel.CONTROL) { frame ->
+            handleControlFrame(frame)
+        }
+        MuxServer.registerHandler(WireProtocol.Channel.NOTIFICATIONS) { frame ->
+            JyncNotificationListenerService.instance?.handleIncomingFrame(frame)
+        }
+        MuxServer.registerHandler(WireProtocol.Channel.INPUT) { frame ->
+            JyncAccessibilityService.instance?.handleInputFrame(frame)
+        }
+
+        MuxServer.start()
+        Log.i(TAG, "JyncForegroundService created")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            ACTION_SET_PROJECTION -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (resultCode == Activity.RESULT_OK && resultData != null) {
+                    promoteForeground(includeMediaProjection = true, includeCamera = hasCameraPermission())
+                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    mediaProjection?.stop()
+                    mediaProjection = mpm.getMediaProjection(resultCode, resultData)
+                    _screenConsentGranted.value = (mediaProjection != null)
+                }
+            }
+            ACTION_STOP -> {
+                stopSelf()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        screenStreamer.stop()
+        cameraStreamer.stop()
+        mediaProjection?.stop()
+        mediaProjection = null
+        _screenConsentGranted.value = false
+        _screenStreaming.value = false
+        MuxServer.stop()
+        serviceScope.cancel()
+        instance = null
+        super.onDestroy()
+    }
+
+    fun startContinuityCameraLocal(lens: String = "rear") {
+        if (!hasCameraPermission()) return
+        promoteForeground(includeMediaProjection = mediaProjection != null, includeCamera = true)
+        cameraStreamer.start(lens = lens)
+    }
+
+    fun stopContinuityCameraLocal() {
+        cameraStreamer.stop()
+    }
+
+    fun toggleContinuityTorch() {
+        val next = !_cameraState.value.torch
+        cameraStreamer.applyControl(JSONObject().put("torch", next))
+    }
+
+    fun flipContinuityLens() {
+        val next = if (_cameraState.value.lens == "rear") "front" else "rear"
+        cameraStreamer.applyControl(JSONObject().put("lens", next))
+    }
+
+    private fun handleControlFrame(frame: WireFrame) {
+        val text = frame.payload.toString(Charsets.UTF_8)
+        val json = runCatching { if (text.isBlank()) JSONObject() else JSONObject(text) }.getOrNull()
+            ?: JSONObject()
+
+        when (frame.type) {
+            WireProtocol.ControlOpcode.HELLO -> {
+                val name = json.optString("deviceName", "Mac")
+                MuxServer.updatePeerName(name)
+                sendHello()
+            }
+            WireProtocol.ControlOpcode.PING -> {
+                MuxServer.sendJson(WireProtocol.Channel.CONTROL, WireProtocol.ControlOpcode.PONG, json)
+            }
+            WireProtocol.ControlOpcode.APP_CATALOG_REQ -> {
+                serviceScope.launch {
+                    val catalog = appCatalog.buildCatalogJson()
+                    MuxServer.sendJson(
+                        WireProtocol.Channel.CONTROL,
+                        WireProtocol.ControlOpcode.APP_CATALOG_RES,
+                        catalog
+                    )
+                }
+            }
+            WireProtocol.ControlOpcode.LAUNCH_APP -> {
+                val pkg = json.optString("packageName")
+                val activity = json.optString("activityName").takeIf { it.isNotBlank() }
+                if (pkg.isNotBlank()) {
+                    appCatalog.launchApp(pkg, activity)
+                }
+            }
+            WireProtocol.ControlOpcode.SCREEN_START -> {
+                val projection = mediaProjection
+                if (projection == null) {
+                    Log.w(TAG, "SCREEN_START requested before MediaProjection permission granted")
+                    return
+                }
+                val metrics = resources.displayMetrics
+                val width = json.optInt("width", metrics.widthPixels).coerceAtMost(metrics.widthPixels)
+                val height = json.optInt("height", metrics.heightPixels).coerceAtMost(metrics.heightPixels)
+                val bitrate = json.optInt("bitrate", 8_000_000)
+                val fps = json.optInt("fps", 60)
+                val useHevc = json.optString("codec", "h264").equals("h265", ignoreCase = true)
+
+                screenStreamer.start(projection, width, height, bitrate, fps, useHevc)
+                _screenStreaming.value = screenStreamer.isStreaming
+            }
+            WireProtocol.ControlOpcode.SCREEN_STOP -> {
+                screenStreamer.stop()
+                _screenStreaming.value = false
+            }
+            WireProtocol.ControlOpcode.SCREEN_KEYFRAME -> {
+                screenStreamer.requestKeyframe()
+            }
+            WireProtocol.ControlOpcode.CAMERA_START -> {
+                if (!hasCameraPermission()) {
+                    Log.w(TAG, "CAMERA_START requested without CAMERA permission")
+                    return
+                }
+                promoteForeground(includeMediaProjection = mediaProjection != null, includeCamera = true)
+                cameraStreamer.start(
+                    lens = json.optString("lens", "rear"),
+                    width = json.optInt("width", 1920),
+                    height = json.optInt("height", 1080),
+                    fps = json.optInt("fps", 30),
+                    bitrate = json.optInt("bitrate", 4_000_000)
+                )
+            }
+            WireProtocol.ControlOpcode.CAMERA_STOP -> {
+                cameraStreamer.stop()
+            }
+            WireProtocol.ControlOpcode.CAMERA_CONTROL -> {
+                cameraStreamer.applyControl(json)
+            }
+        }
+    }
+
+    private fun sendHello() {
+        val metrics = resources.displayMetrics
+        val hello = JSONObject().apply {
+            put("protocolVersion", 1)
+            put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            put("osVersion", "Android ${Build.VERSION.RELEASE}")
+            put("screenWidth", metrics.widthPixels)
+            put("screenHeight", metrics.heightPixels)
+        }
+        MuxServer.sendJson(WireProtocol.Channel.CONTROL, WireProtocol.ControlOpcode.HELLO, hello)
+    }
+
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun promoteForeground(includeMediaProjection: Boolean, includeCamera: Boolean) {
+        val notification = buildServiceNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            if (includeMediaProjection) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+            if (includeCamera && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            startForeground(NOTIF_ID, notification, type)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Jync Continuity Service",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Maintains local ADB tunnel for macOS screen streaming, notifications, camera, and trackpad."
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildServiceNotification(): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle("Jync Continuity Active")
+            .setContentText("Listening on ADB tunnel localabstract:${WireProtocol.ABSTRACT_SOCKET_NAME}")
+            .setOngoing(true)
+            .build()
+    }
+}
