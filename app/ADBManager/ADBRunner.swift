@@ -107,6 +107,27 @@ public struct ADBRunner: Sendable {
         return ADBDeviceParser.parse(output: output)
     }
 
+    /// Queries `adb mdns services` as a fallback alongside Bonjour discovery.
+    public func mdnsServices() async throws -> [ADBDiscoveredService] {
+        let output = try await run(["mdns", "services"])
+        var results: [ADBDiscoveredService] = []
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("List of") { continue }
+            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard parts.count >= 3 else { continue }
+            let name = parts[0]
+            let rawType = parts[1]
+            let addrParts = parts[2].split(separator: ":")
+            guard addrParts.count == 2, let port = Int(addrParts[1]) else { continue }
+            let kind: ADBServiceKind = rawType.contains("pairing") ? .pairing : .connect
+            results.append(
+                ADBDiscoveredService(name: name, kind: kind, host: String(addrParts[0]), port: port)
+            )
+        }
+        return results
+    }
+
     public func forward(
         serial: String,
         localPort: UInt16 = 27183,
