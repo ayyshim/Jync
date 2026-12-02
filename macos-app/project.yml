@@ -1,0 +1,71 @@
+name: Jync
+options:
+  bundleIdPrefix: dev.jync.macos
+  deploymentTarget:
+    macOS: "13.0"
+
+packages:
+  JyncModules:
+    path: .
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    # Set your Apple Developer Team ID in Xcode to sign the CMIOExtension system extension.
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  Jync:
+    type: application
+    platform: macOS
+    sources:
+      - path: JyncApp
+    entitlements:
+      path: JyncApp.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jync.macos.app
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Jync discovers Android devices running Wireless Debugging on your local network."
+        INFOPLIST_KEY_NSBonjourServices:
+          - _adb-tls-pairing._tcp
+          - _adb-tls-connect._tcp
+    dependencies:
+      - package: JyncModules
+        product: Multiplexer
+      - package: JyncModules
+        product: ADBManager
+      - package: JyncModules
+        product: StreamDecoder
+      - package: JyncModules
+        product: WindowManager
+      - package: JyncModules
+        product: NotificationBridge
+      - package: JyncModules
+        product: CameraExtension
+      - package: JyncModules
+        product: RemoteInputInjector
+      - target: JyncCameraExtension
+        embed: true
+        codeSign: true
+        copy:
+          destination: systemExtensions
+
+  JyncCameraExtension:
+    type: system-extension
+    platform: macOS
+    sources:
+      - path: Extensions/JyncCameraExtension/main.swift
+    info:
+      path: Extensions/JyncCameraExtension/Info.plist
+    entitlements:
+      path: Extensions/JyncCameraExtension/JyncCameraExtension.entitlements
+    dependencies:
+      - package: JyncModules
+        product: CameraExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jync.macos.camera-extension
+        PRODUCT_MODULE_NAME: JyncCameraExtension
+        WRAPPER_EXTENSION: systemextension

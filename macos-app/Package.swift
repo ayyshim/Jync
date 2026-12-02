@@ -7,6 +7,8 @@ let package = Package(
         .macOS(.v13)
     ],
     products: [
+        .executable(name: "JyncApp", targets: ["JyncApp"]),
+        .executable(name: "JyncCameraExtensionHost", targets: ["JyncCameraExtensionHost"]),
         .library(name: "Multiplexer", targets: ["Multiplexer"]),
         .library(name: "ADBManager", targets: ["ADBManager"]),
         .library(name: "StreamDecoder", targets: ["StreamDecoder"]),
@@ -49,6 +51,25 @@ let package = Package(
             name: "RemoteInputInjector",
             dependencies: ["Multiplexer"],
             path: "RemoteInputInjector"
+        ),
+        .executableTarget(
+            name: "JyncApp",
+            dependencies: [
+                "Multiplexer",
+                "ADBManager",
+                "StreamDecoder",
+                "WindowManager",
+                "NotificationBridge",
+                "CameraExtension",
+                "RemoteInputInjector"
+            ],
+            path: "JyncApp"
+        ),
+        .executableTarget(
+            name: "JyncCameraExtensionHost",
+            dependencies: ["CameraExtension"],
+            path: "Extensions/JyncCameraExtension",
+            exclude: ["Info.plist", "JyncCameraExtension.entitlements"]
         )
     ]
 )
