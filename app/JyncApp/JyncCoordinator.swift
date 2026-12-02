@@ -124,7 +124,7 @@ public final class JyncCoordinator: ObservableObject {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 rttMs = max(0, Int(nowMs - pong.timestampMs))
             }
-        case .appCatalogResponse:
+        case .appCatalogResponse, .foregroundApp:
             windows.handleControlFrame(frame)
         case .cameraState:
             camera.handleControlFrame(frame)

@@ -35,6 +35,7 @@ object WireProtocol {
         const val SCREEN_START: Byte = 0x13
         const val SCREEN_STOP: Byte = 0x14
         const val SCREEN_KEYFRAME: Byte = 0x15
+        const val FOREGROUND_APP: Byte = 0x16
         const val CAMERA_START: Byte = 0x20
         const val CAMERA_STOP: Byte = 0x21
         const val CAMERA_CONTROL: Byte = 0x22

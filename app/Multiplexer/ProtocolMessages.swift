@@ -12,6 +12,7 @@ public enum ControlOpcode: UInt8, Sendable {
     case screenStart = 0x13
     case screenStop = 0x14
     case screenKeyframe = 0x15
+    case foregroundApp = 0x16
     case cameraStart = 0x20
     case cameraStop = 0x21
     case cameraControl = 0x22
@@ -110,6 +111,16 @@ public struct LaunchAppRequest: Codable, Equatable, Sendable {
     public init(packageName: String, activityName: String? = nil) {
         self.packageName = packageName
         self.activityName = activityName
+    }
+}
+
+public struct ForegroundAppEvent: Codable, Equatable, Sendable {
+    public let packageName: String
+    public let isHome: Bool
+
+    public init(packageName: String, isHome: Bool) {
+        self.packageName = packageName
+        self.isHome = isHome
     }
 }
 

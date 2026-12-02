@@ -9,6 +9,8 @@ private struct VideoRenderUniforms {
     var scale: SIMD2<Float>
     var quarterTurns: Int32 // 0, 1 (90 CW), 2 (180), 3 (270 CW)
     var mirrored: Int32     // 0 or 1
+    var grayscale: Int32    // 0 = full color, 1 = dimmed greyscale (inactive frame)
+    var padding: Int32 = 0
 }
 
 /// Zero-copy Metal view rendering BGRA `CVPixelBuffer` frames from `VideoToolboxDecoder`
@@ -22,6 +24,8 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         float2 scale;
         int quarterTurns;
         int mirrored;
+        int grayscale;
+        int padding;
     };
 
     struct VertexOut {
@@ -64,9 +68,18 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         return out;
     }
 
-    fragment float4 jync_fragment(VertexOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+    fragment float4 jync_fragment(
+        VertexOut in [[stage_in]],
+        texture2d<float> tex [[texture(0)]],
+        constant Uniforms &u [[buffer(0)]]
+    ) {
         constexpr sampler s(mag_filter::linear, min_filter::linear);
-        return tex.sample(s, in.texCoord);
+        float4 color = tex.sample(s, in.texCoord);
+        if (u.grayscale != 0) {
+            float luma = dot(color.rgb, float3(0.299, 0.587, 0.114));
+            color = float4(float3(luma * 0.78), color.a);
+        }
+        return color;
     }
     """
 
@@ -90,6 +103,16 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
 
     public var isMirrored: Bool = false {
         didSet {
+            DispatchQueue.main.async { [weak self] in
+                self?.needsDisplay = true
+                self?.draw()
+            }
+        }
+    }
+
+    public var isGrayscale: Bool = false {
+        didSet {
+            guard oldValue != isGrayscale else { return }
             DispatchQueue.main.async { [weak self] in
                 self?.needsDisplay = true
                 self?.draw()
@@ -250,11 +273,13 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
                 var uniforms = VideoRenderUniforms(
                     scale: scale,
                     quarterTurns: Int32(turns),
-                    mirrored: isMirrored ? 1 : 0
+                    mirrored: isMirrored ? 1 : 0,
+                    grayscale: isGrayscale ? 1 : 0
                 )
 
                 encoder.setRenderPipelineState(pipelineState)
                 encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.stride, index: 0)
+                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.stride, index: 0)
                 encoder.setFragmentTexture(metalTexture, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }

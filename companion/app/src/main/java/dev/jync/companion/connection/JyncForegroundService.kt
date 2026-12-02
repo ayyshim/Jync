@@ -107,7 +107,10 @@ class JyncForegroundService : LifecycleService() {
             cameraStreamer.state.collect { _cameraState.value = it }
         }
 
-        MuxServer.onClientConnected = { sendHello() }
+        MuxServer.onClientConnected = {
+            sendHello()
+            JyncAccessibilityService.instance?.broadcastCurrentForegroundApp()
+        }
         MuxServer.onClientDisconnected = {
             // Pause frame transmission without destroying single-use MediaProjection.
             screenStreamer.pauseTransmission()

@@ -141,5 +141,11 @@ final class JyncProtocolTests: XCTestCase {
         XCTAssertEqual(decodedAction.action, .toggleFullscreen)
         XCTAssertEqual(ControlOpcode.deckState.rawValue, 0x40)
         XCTAssertEqual(ControlOpcode.deckAction.rawValue, 0x41)
+
+        let fg = ForegroundAppEvent(packageName: "com.whatsapp", isHome: false)
+        let encodedFg = try JSONEncoder().encode(fg)
+        let decodedFg = try JSONDecoder().decode(ForegroundAppEvent.self, from: encodedFg)
+        XCTAssertEqual(decodedFg, fg)
+        XCTAssertEqual(ControlOpcode.foregroundApp.rawValue, 0x16)
     }
 }
