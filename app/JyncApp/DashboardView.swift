@@ -1245,10 +1245,10 @@ private struct TrackpadStageView: View {
     private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     private let rows: [(String, String, String)] = [
-        ("1-Finger Move, Tap & Drag", "Accelerated pointer, click, double-click, and tap-and-drag", "1F"),
-        ("2-Finger Scroll, Right-Click & Pinch", "Natural scrolling, context menu, and ⌘+/⌘− zoom", "2F"),
-        ("3-Finger Swipes or Window Drag", "Mission Control (⌃↑), App Exposé (⌃↓), Switch Spaces (⌃←/→)", "3F"),
-        ("4-Finger Pinch & Spread", "Spotlight Search (⌘Space) and Show Desktop (F11)", "4F"),
+        ("1-Finger Move, Tap & Haptic Drag", "Accelerated pointer, click, double-click, and tactile press-and-drag", "1F"),
+        ("2-Finger Scroll, Right-Click & Pinch", "Natural scrolling with haptic ticks, context menu, and ⌘+/⌘− zoom", "2F"),
+        ("Top Gesture Bar (Screenshot-Safe)", "1-finger swipe ◀/▶ Spaces, ▲/Tap Mission Control, ▼ App Exposé", "BAR"),
+        ("4-Finger Swipes, Pinch & Spread", "Spaces, Mission Control, Spotlight (⌘Space), and Show Desktop (F11)", "4F"),
         ("Long-Press Pad / Landscape Split", "Portrait long-press opens Deck · Landscape splits 70% Pad / 30% Deck", "DECK")
     ]
 

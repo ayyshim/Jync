@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,10 +58,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,8 +80,15 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+private enum class ThreeFingerMode(val label: String) {
+    OFF("3F Off"),        // Safe default: avoids Android's OS 3-finger screenshot gesture
+    DRAG("3F Drag"),      // Opt-in if 3-finger screenshot is disabled in Android Settings
+    SPACES("3F Spaces")
+}
+
 /**
- * Full Apple Magic Trackpad multi-touch surface with integrated Mac Deck:
+ * Apple Magic Trackpad wireless surface with tactile haptics, Android-screenshot-safe
+ * Spaces/Mission Control Gesture Bar + 4-finger gestures, and integrated Mac Deck:
  * - Portrait mode: stationary single-finger press-and-hold (~480ms) reveals the 3-column Deck overlay.
  * - Landscape mode: 70% Trackpad (left) + 30% scrollable 3-per-row Deck grid (right).
  */
@@ -89,15 +96,31 @@ import kotlin.math.roundToInt
 fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val context = LocalContext.current
+    val haptics = remember(context) { TrackpadHaptics(context) }
 
     val isConnected by MuxServer.isConnected.collectAsState()
     val deckApps by DeckStore.apps.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
-    var lastGestureLabel by remember { mutableStateOf("1F Move · 2F Scroll/Pinch · 3F Spaces · 4F Desktop") }
-    var threeFingerDragMode by remember { mutableStateOf(false) }
+    var lastGestureLabel by remember { mutableStateOf("1F Move/Drag · 2F Scroll/Pinch · Top Bar = Spaces") }
+    var threeFingerMode by remember { mutableStateOf(ThreeFingerMode.OFF) }
     var showPortraitDeckOverlay by remember { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
+
+    fun cycleThreeFingerMode() {
+        haptics.click()
+        threeFingerMode = when (threeFingerMode) {
+            ThreeFingerMode.OFF -> ThreeFingerMode.DRAG
+            ThreeFingerMode.DRAG -> ThreeFingerMode.SPACES
+            ThreeFingerMode.SPACES -> ThreeFingerMode.OFF
+        }
+        lastGestureLabel = when (threeFingerMode) {
+            ThreeFingerMode.OFF -> "3F disabled (avoids Android screenshot)"
+            ThreeFingerMode.DRAG -> "3F Window Drag enabled"
+            ThreeFingerMode.SPACES -> "3F Spaces enabled (disable Android 3F screenshot)"
+        }
+    }
 
     if (isLandscape) {
         // Landscape Mode: 70% Trackpad (left) + 30% Scrollable 3-column Deck Grid (right)
@@ -111,7 +134,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .weight(0.70f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -140,13 +163,14 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         GlassActionPill(
-                            label = if (threeFingerDragMode) "3F Drag" else "3F Spaces",
-                            selected = threeFingerDragMode,
-                            onClick = { threeFingerDragMode = !threeFingerDragMode }
+                            label = threeFingerMode.label,
+                            selected = threeFingerMode != ThreeFingerMode.OFF,
+                            onClick = ::cycleThreeFingerMode
                         )
                         GlassActionPill(
                             label = "Left",
                             onClick = {
+                                haptics.click()
                                 TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_CLICK)
                                 lastGestureLabel = "Left Click"
                             }
@@ -154,6 +178,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         GlassActionPill(
                             label = "Right",
                             onClick = {
+                                haptics.click()
                                 TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_RIGHT, TrackpadSender.STATE_CLICK)
                                 lastGestureLabel = "Right Click"
                             }
@@ -161,9 +186,17 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     }
                 }
 
+                // Conflict-free 1-finger Spaces & Mission Control Gesture Strip
+                SpacesGestureStrip(
+                    haptics = haptics,
+                    compact = true,
+                    onGestureLabel = { lastGestureLabel = it }
+                )
+
                 MultiTouchTrackpadSurface(
-                    threeFingerDragMode = threeFingerDragMode,
+                    threeFingerMode = threeFingerMode,
                     enableHoldForDeck = false,
+                    haptics = haptics,
                     onGestureLabel = { lastGestureLabel = it },
                     onHoldForDeckTriggered = {},
                     modifier = Modifier
@@ -204,9 +237,11 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         apps = deckApps,
                         compact = true,
                         onTap = { app ->
+                            haptics.click()
                             lastGestureLabel = DeckStore.performPrimaryTap(app)
                         },
                         onLongPress = { app ->
+                            haptics.dragStart()
                             if (app.isRunning) actionTarget = app
                             else lastGestureLabel = DeckStore.performPrimaryTap(app)
                         },
@@ -221,7 +256,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             modifier = modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -248,15 +283,25 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     GlassActionPill(
                         label = "Deck",
                         selected = showPortraitDeckOverlay,
-                        onClick = { showPortraitDeckOverlay = !showPortraitDeckOverlay }
+                        onClick = {
+                            haptics.click()
+                            showPortraitDeckOverlay = !showPortraitDeckOverlay
+                        }
                     )
                     GlassActionPill(
-                        label = if (threeFingerDragMode) "3F Drag" else "3F Spaces",
-                        selected = threeFingerDragMode,
-                        onClick = { threeFingerDragMode = !threeFingerDragMode }
+                        label = threeFingerMode.label,
+                        selected = threeFingerMode != ThreeFingerMode.OFF,
+                        onClick = ::cycleThreeFingerMode
                     )
                 }
             }
+
+            // Conflict-free 1-finger Spaces & Mission Control Gesture Strip (never triggers 3F screenshot!)
+            SpacesGestureStrip(
+                haptics = haptics,
+                compact = false,
+                onGestureLabel = { lastGestureLabel = it }
+            )
 
             // Trackpad + Press-and-Hold Frosted Deck Overlay
             Box(
@@ -265,8 +310,9 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     .weight(1f)
             ) {
                 MultiTouchTrackpadSurface(
-                    threeFingerDragMode = threeFingerDragMode,
+                    threeFingerMode = threeFingerMode,
                     enableHoldForDeck = !showPortraitDeckOverlay,
+                    haptics = haptics,
                     onGestureLabel = { lastGestureLabel = it },
                     onHoldForDeckTriggered = {
                         showPortraitDeckOverlay = true
@@ -275,7 +321,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxSize()
                 )
 
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = showPortraitDeckOverlay,
                     enter = fadeIn() + scaleIn(initialScale = 0.94f),
                     exit = fadeOut() + scaleOut(targetScale = 0.94f),
@@ -313,7 +359,10 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                 )
                             }
                             IconButton(
-                                onClick = { showPortraitDeckOverlay = false },
+                                onClick = {
+                                    haptics.click()
+                                    showPortraitDeckOverlay = false
+                                },
                                 modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(
@@ -334,9 +383,11 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                 apps = deckApps,
                                 compact = false,
                                 onTap = { app ->
+                                    haptics.click()
                                     lastGestureLabel = DeckStore.performPrimaryTap(app)
                                 },
                                 onLongPress = { app ->
+                                    haptics.dragStart()
                                     if (app.isRunning) actionTarget = app
                                     else lastGestureLabel = DeckStore.performPrimaryTap(app)
                                 },
@@ -356,6 +407,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     label = "Left Click",
                     modifier = Modifier.weight(1f)
                 ) {
+                    haptics.click()
                     TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_CLICK)
                     lastGestureLabel = "Left Click"
                 }
@@ -363,14 +415,17 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     label = "Right Click",
                     modifier = Modifier.weight(1f)
                 ) {
+                    haptics.click()
                     TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_RIGHT, TrackpadSender.STATE_CLICK)
                     lastGestureLabel = "Right Click"
                 }
                 TrackpadIconButton(icon = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") {
+                    haptics.click()
                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_NAV_BACK)
                     lastGestureLabel = "Back (⌘[)"
                 }
                 TrackpadIconButton(icon = Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward") {
+                    haptics.click()
                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_NAV_FORWARD)
                     lastGestureLabel = "Forward (⌘])"
                 }
@@ -384,17 +439,42 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 GlassActionPill("Mission Ctrl", icon = Icons.Rounded.ViewCarousel) {
+                    haptics.gestureConfirm()
                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
                     lastGestureLabel = "Mission Control"
                 }
-                GlassActionPill("⌘ Space") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_SPACE, TrackpadSender.MOD_CMD) }
-                GlassActionPill("⌘ Tab") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_TAB, TrackpadSender.MOD_CMD) }
-                GlassActionPill("⌘ C") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_C, TrackpadSender.MOD_CMD) }
-                GlassActionPill("⌘ V") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_V, TrackpadSender.MOD_CMD) }
-                GlassActionPill("⌘ Z") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_Z, TrackpadSender.MOD_CMD) }
-                GlassActionPill("Esc") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_ESCAPE) }
-                GlassActionPill("⌫") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_DELETE) }
-                GlassActionPill("↵") { TrackpadSender.sendKeyPress(TrackpadSender.KVK_RETURN) }
+                GlassActionPill("⌘ Space") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_SPACE, TrackpadSender.MOD_CMD)
+                }
+                GlassActionPill("⌘ Tab") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_TAB, TrackpadSender.MOD_CMD)
+                }
+                GlassActionPill("⌘ C") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_C, TrackpadSender.MOD_CMD)
+                }
+                GlassActionPill("⌘ V") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_V, TrackpadSender.MOD_CMD)
+                }
+                GlassActionPill("⌘ Z") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_Z, TrackpadSender.MOD_CMD)
+                }
+                GlassActionPill("Esc") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_ESCAPE)
+                }
+                GlassActionPill("⌫") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_DELETE)
+                }
+                GlassActionPill("↵") {
+                    haptics.click()
+                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_RETURN)
+                }
             }
 
             // Translucent Soft Keyboard Bar
@@ -435,6 +515,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             else Color.White.copy(alpha = 0.10f)
                         )
                         .clickable(enabled = inputText.isNotEmpty()) {
+                            haptics.click()
                             TrackpadSender.sendText(inputText)
                             lastGestureLabel = "Typed \"${inputText.take(18)}\""
                             inputText = ""
@@ -456,6 +537,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             app = target,
             onDismiss = { actionTarget = null },
             onAction = { action, label ->
+                haptics.click()
                 DeckStore.sendAction(target.bundleId, action)
                 lastGestureLabel = "$label · ${target.name}"
                 actionTarget = null
@@ -464,16 +546,115 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 1-finger macOS Spaces / Mission Control / App Exposé Gesture Strip.
+ * Gives full Magic Trackpad Space switching without ever colliding with Android's OS 3-finger screenshot!
+ */
+@Composable
+private fun SpacesGestureStrip(
+    haptics: TrackpadHaptics,
+    compact: Boolean,
+    onGestureLabel: (String) -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (compact) 30.dp else 36.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+            .border(1.dp, Color(0x335EEAD4), RoundedCornerShape(14.dp))
+            .systemGestureExclusion()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    var startPos = Offset.Zero
+                    var triggered = false
+                    var tracking = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val active = event.changes.filter { it.pressed }
+
+                        if (active.isNotEmpty()) {
+                            val pt = active[0]
+                            if (!tracking) {
+                                tracking = true
+                                triggered = false
+                                startPos = pt.position
+                                haptics.touchDown()
+                            } else if (!triggered) {
+                                val dx = pt.position.x - startPos.x
+                                val dy = pt.position.y - startPos.y
+                                val hThreshold = 68f
+                                val vThreshold = 30f
+
+                                if (abs(dx) > hThreshold && abs(dx) > abs(dy)) {
+                                    triggered = true
+                                    haptics.gestureConfirm()
+                                    if (dx < 0) {
+                                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
+                                        onGestureLabel("Swipe Left → Next Space")
+                                    } else {
+                                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_LEFT)
+                                        onGestureLabel("Swipe Right → Previous Space")
+                                    }
+                                } else if (abs(dy) > vThreshold && abs(dy) > abs(dx)) {
+                                    triggered = true
+                                    haptics.gestureConfirm()
+                                    if (dy < 0) {
+                                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
+                                        onGestureLabel("Swipe Up → Mission Control")
+                                    } else {
+                                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_APP_EXPOSE)
+                                        onGestureLabel("Swipe Down → App Exposé")
+                                    }
+                                }
+                            }
+                            active.forEach { it.consume() }
+                        } else if (tracking) {
+                            if (!triggered) {
+                                haptics.gestureConfirm()
+                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
+                                onGestureLabel("Mission Control")
+                            }
+                            tracking = false
+                            triggered = false
+                        }
+                    }
+                }
+            }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Swipe,
+                contentDescription = null,
+                tint = Color(0xFF5EEAD4).copy(alpha = 0.85f),
+                modifier = Modifier.size(if (compact) 13.dp else 15.dp)
+            )
+            Text(
+                text = "Swipe ◀ ▶ Spaces  ·  Tap / ▲ Mission Control  ·  ▼ Exposé",
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = if (compact) 10.sp else 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 @Composable
 private fun MultiTouchTrackpadSurface(
-    threeFingerDragMode: Boolean,
+    threeFingerMode: ThreeFingerMode,
     enableHoldForDeck: Boolean,
+    haptics: TrackpadHaptics,
     onGestureLabel: (String) -> Unit,
     onHoldForDeckTriggered: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
     var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var holdProgress by remember { mutableFloatStateOf(0f) }
     var holdCenter by remember { mutableStateOf<Offset?>(null) }
@@ -487,10 +668,12 @@ private fun MultiTouchTrackpadSurface(
                 )
             )
             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
-            .pointerInput(threeFingerDragMode, enableHoldForDeck) {
+            .systemGestureExclusion()
+            .pointerInput(threeFingerMode, enableHoldForDeck) {
                 awaitPointerEventScope {
                     var maxPointers = 0
                     var totalDistance = 0f
+                    var dragHapticAccum = 0f
                     var gestureStartTime = 0L
                     var lastSingleTapUpTime = 0L
                     var isTapDragging = false
@@ -504,6 +687,8 @@ private fun MultiTouchTrackpadSurface(
                     var prevTwoFingerSpan = 0f
                     var accumPinch = 0f
                     var prevFourFingerSpread = 0f
+                    var fourFingerAccumDx = 0f
+                    var fourFingerAccumDy = 0f
 
                     fun cancelHold() {
                         holdJob?.cancel()
@@ -522,38 +707,45 @@ private fun MultiTouchTrackpadSurface(
                             if (maxPointers == 0) {
                                 gestureStartTime = now
                                 totalDistance = 0f
+                                dragHapticAccum = 0f
                                 accumDx = 0f
                                 accumDy = 0f
                                 prevTwoFingerSpan = 0f
                                 accumPinch = 0f
                                 prevFourFingerSpread = 0f
+                                fourFingerAccumDx = 0f
+                                fourFingerAccumDy = 0f
                                 multiSwipeTriggered = false
                                 holdTriggered = false
 
                                 if (active.size == 1 && (now - lastSingleTapUpTime) in 35L..260L) {
                                     isTapDragging = true
+                                    haptics.dragStart()
                                     TrackpadSender.sendMouseButton(
                                         TrackpadSender.BUTTON_LEFT,
                                         TrackpadSender.STATE_DOWN
                                     )
                                     onGestureLabel("1F Dragging")
-                                } else if (enableHoldForDeck && active.size == 1) {
-                                    // Portrait stationary press-and-hold (~480ms) opens Mac Deck overlay
-                                    val anchor = active[0].position
-                                    cancelHold()
-                                    holdJob = scope.launch {
-                                        delay(150L)
-                                        holdCenter = anchor
-                                        val steps = 16
-                                        for (step in 1..steps) {
-                                            holdProgress = step / steps.toFloat()
-                                            delay(20L)
+                                } else {
+                                    haptics.touchDown()
+                                    if (enableHoldForDeck && active.size == 1) {
+                                        // Portrait stationary press-and-hold (~480ms) opens Mac Deck overlay
+                                        val anchor = active[0].position
+                                        cancelHold()
+                                        holdJob = scope.launch {
+                                            delay(150L)
+                                            holdCenter = anchor
+                                            val steps = 16
+                                            for (step in 1..steps) {
+                                                holdProgress = step / steps.toFloat()
+                                                delay(20L)
+                                            }
+                                            holdTriggered = true
+                                            holdProgress = 0f
+                                            holdCenter = null
+                                            haptics.gestureConfirm()
+                                            onHoldForDeckTriggered()
                                         }
-                                        holdTriggered = true
-                                        holdProgress = 0f
-                                        holdCenter = null
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onHoldForDeckTriggered()
                                     }
                                 }
                             }
@@ -568,6 +760,7 @@ private fun MultiTouchTrackpadSurface(
                                             TrackpadSender.BUTTON_LEFT,
                                             TrackpadSender.STATE_UP
                                         )
+                                        haptics.dragRelease()
                                     }
                                 }
                             }
@@ -582,12 +775,19 @@ private fun MultiTouchTrackpadSurface(
                                     val c = active[0]
                                     val dx = c.position.x - c.previousPosition.x
                                     val dy = c.position.y - c.previousPosition.y
-                                    totalDistance += abs(dx) + abs(dy)
+                                    val stepDist = hypot(dx, dy)
+                                    totalDistance += stepDist
+                                    dragHapticAccum += stepDist
                                     if (totalDistance > 16f) {
                                         cancelHold()
                                     }
                                     if (abs(dx) > 0.35f || abs(dy) > 0.35f) {
                                         TrackpadSender.sendMouseMove(dx.roundToInt(), dy.roundToInt())
+                                        val tickThreshold = if (isTapDragging) 34f else 48f
+                                        if (dragHapticAccum >= tickThreshold) {
+                                            dragHapticAccum = 0f
+                                            haptics.dragTick(heavy = isTapDragging)
+                                        }
                                         if (!isTapDragging) onGestureLabel("1F Pointer")
                                     }
                                     c.consume()
@@ -598,22 +798,30 @@ private fun MultiTouchTrackpadSurface(
                                     val p1 = active[1]
                                     val dx = ((p0.position.x - p0.previousPosition.x) + (p1.position.x - p1.previousPosition.x)) * 0.5f
                                     val dy = ((p0.position.y - p0.previousPosition.y) + (p1.position.y - p1.previousPosition.y)) * 0.5f
-                                    totalDistance += abs(dx) + abs(dy)
+                                    val stepDist = hypot(dx, dy)
+                                    totalDistance += stepDist
+                                    dragHapticAccum += stepDist
 
                                     val span = hypot(p0.position.x - p1.position.x, p0.position.y - p1.position.y)
                                     if (prevTwoFingerSpan > 0f) {
                                         val deltaSpan = span - prevTwoFingerSpan
                                         accumPinch += deltaSpan
                                         if (accumPinch > 95f) {
+                                            haptics.gestureConfirm()
                                             TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_IN)
                                             onGestureLabel("2F Pinch Zoom In (⌘+)")
                                             accumPinch = 0f
                                         } else if (accumPinch < -95f) {
+                                            haptics.gestureConfirm()
                                             TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_OUT)
                                             onGestureLabel("2F Pinch Zoom Out (⌘-)")
                                             accumPinch = 0f
                                         } else if (abs(deltaSpan) < 8f && (abs(dx) > 0.5f || abs(dy) > 0.5f)) {
                                             TrackpadSender.sendScroll((dx * 2.2f).roundToInt(), (dy * 2.2f).roundToInt())
+                                            if (dragHapticAccum >= 44f) {
+                                                dragHapticAccum = 0f
+                                                haptics.dragTick(heavy = false)
+                                            }
                                             onGestureLabel("2F Scroll")
                                         }
                                     }
@@ -622,13 +830,22 @@ private fun MultiTouchTrackpadSurface(
                                 }
 
                                 3 -> {
+                                    // Respect opt-in 3F mode so Android's OS 3-finger screenshot isn't encouraged/triggered.
+                                    if (threeFingerMode == ThreeFingerMode.OFF) {
+                                        active.forEach { it.consume() }
+                                        continue
+                                    }
+
                                     val dx = active.map { it.position.x - it.previousPosition.x }.average().toFloat()
                                     val dy = active.map { it.position.y - it.previousPosition.y }.average().toFloat()
-                                    totalDistance += abs(dx) + abs(dy)
+                                    val stepDist = hypot(dx, dy)
+                                    totalDistance += stepDist
+                                    dragHapticAccum += stepDist
 
-                                    if (threeFingerDragMode) {
+                                    if (threeFingerMode == ThreeFingerMode.DRAG) {
                                         if (!isThreeFingerDragging) {
                                             isThreeFingerDragging = true
+                                            haptics.dragStart()
                                             TrackpadSender.sendMouseButton(
                                                 TrackpadSender.BUTTON_LEFT,
                                                 TrackpadSender.STATE_DOWN
@@ -636,6 +853,10 @@ private fun MultiTouchTrackpadSurface(
                                         }
                                         if (abs(dx) > 0.4f || abs(dy) > 0.4f) {
                                             TrackpadSender.sendMouseMove(dx.roundToInt(), dy.roundToInt())
+                                            if (dragHapticAccum >= 34f) {
+                                                dragHapticAccum = 0f
+                                                haptics.dragTick(heavy = true)
+                                            }
                                             onGestureLabel("3F Window Drag")
                                         }
                                     } else if (!multiSwipeTriggered) {
@@ -644,6 +865,7 @@ private fun MultiTouchTrackpadSurface(
                                         val threshold = 110f
                                         if (abs(accumDy) > threshold && abs(accumDy) > abs(accumDx)) {
                                             multiSwipeTriggered = true
+                                            haptics.gestureConfirm()
                                             if (accumDy < 0) {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
                                                 onGestureLabel("3F Up → Mission Control")
@@ -653,6 +875,7 @@ private fun MultiTouchTrackpadSurface(
                                             }
                                         } else if (abs(accumDx) > threshold && abs(accumDx) > abs(accumDy)) {
                                             multiSwipeTriggered = true
+                                            haptics.gestureConfirm()
                                             if (accumDx < 0) {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
                                                 onGestureLabel("3F Left → Next Space")
@@ -666,22 +889,57 @@ private fun MultiTouchTrackpadSurface(
                                 }
 
                                 else -> {
+                                    // 4+ fingers (conflict-free with Android's 3-finger screenshot!):
+                                    // Swipe Up/Down = Mission Control / Exposé; Left/Right = Spaces; Pinch/Spread = Spotlight / Desktop
+                                    val dx = active.map { it.position.x - it.previousPosition.x }.average().toFloat()
+                                    val dy = active.map { it.position.y - it.previousPosition.y }.average().toFloat()
                                     val cx = active.map { it.position.x }.average().toFloat()
                                     val cy = active.map { it.position.y }.average().toFloat()
                                     val avgSpread = active.map { hypot(it.position.x - cx, it.position.y - cy) }.average().toFloat()
-                                    if (prevFourFingerSpread > 0f && !multiSwipeTriggered) {
-                                        val delta = avgSpread - prevFourFingerSpread
-                                        if (delta > 60f) {
-                                            multiSwipeTriggered = true
-                                            TrackpadSender.sendGesture(TrackpadSender.GESTURE_SHOW_DESKTOP)
-                                            onGestureLabel("4F Spread → Show Desktop")
-                                        } else if (delta < -60f) {
-                                            multiSwipeTriggered = true
-                                            TrackpadSender.sendGesture(TrackpadSender.GESTURE_LAUNCHPAD)
-                                            onGestureLabel("4F Pinch → Spotlight")
+
+                                    if (!multiSwipeTriggered) {
+                                        fourFingerAccumDx += dx
+                                        fourFingerAccumDy += dy
+
+                                        if (prevFourFingerSpread > 0f) {
+                                            val deltaSpread = avgSpread - prevFourFingerSpread
+                                            if (deltaSpread > 65f) {
+                                                multiSwipeTriggered = true
+                                                haptics.gestureConfirm()
+                                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_SHOW_DESKTOP)
+                                                onGestureLabel("4F Spread → Show Desktop")
+                                            } else if (deltaSpread < -65f) {
+                                                multiSwipeTriggered = true
+                                                haptics.gestureConfirm()
+                                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_LAUNCHPAD)
+                                                onGestureLabel("4F Pinch → Spotlight")
+                                            }
+                                        } else {
+                                            prevFourFingerSpread = avgSpread
                                         }
-                                    } else if (prevFourFingerSpread == 0f) {
-                                        prevFourFingerSpread = avgSpread
+
+                                        val swipeThreshold = 105f
+                                        if (!multiSwipeTriggered && abs(fourFingerAccumDy) > swipeThreshold && abs(fourFingerAccumDy) > abs(fourFingerAccumDx)) {
+                                            multiSwipeTriggered = true
+                                            haptics.gestureConfirm()
+                                            if (fourFingerAccumDy < 0) {
+                                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
+                                                onGestureLabel("4F Up → Mission Control")
+                                            } else {
+                                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_APP_EXPOSE)
+                                                onGestureLabel("4F Down → App Exposé")
+                                            }
+                                        } else if (!multiSwipeTriggered && abs(fourFingerAccumDx) > swipeThreshold && abs(fourFingerAccumDx) > abs(fourFingerAccumDy)) {
+                                            multiSwipeTriggered = true
+                                            haptics.gestureConfirm()
+                                            if (fourFingerAccumDx < 0) {
+                                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
+                                                onGestureLabel("4F Left → Next Space")
+                                            } else {
+                                                TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_LEFT)
+                                                onGestureLabel("4F Right → Previous Space")
+                                            }
+                                        }
                                     }
                                     active.forEach { it.consume() }
                                 }
@@ -693,16 +951,19 @@ private fun MultiTouchTrackpadSurface(
                                 holdTriggered = false
                             } else if (isTapDragging) {
                                 TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_UP)
+                                haptics.dragRelease()
                                 isTapDragging = false
                                 lastSingleTapUpTime = 0L
                             } else if (isThreeFingerDragging) {
                                 TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_UP)
+                                haptics.dragRelease()
                                 isThreeFingerDragging = false
                             } else if (elapsed < 260L && totalDistance < 26f) {
                                 when (maxPointers) {
                                     1 -> {
                                         val now = System.currentTimeMillis()
                                         if (now - lastSingleTapUpTime in 30L..290L) {
+                                            haptics.gestureConfirm()
                                             TrackpadSender.sendMouseButton(
                                                 TrackpadSender.BUTTON_LEFT,
                                                 TrackpadSender.STATE_DOUBLE_CLICK
@@ -710,6 +971,7 @@ private fun MultiTouchTrackpadSurface(
                                             onGestureLabel("Double Click")
                                             lastSingleTapUpTime = 0L
                                         } else {
+                                            haptics.click()
                                             TrackpadSender.sendMouseButton(
                                                 TrackpadSender.BUTTON_LEFT,
                                                 TrackpadSender.STATE_CLICK
@@ -719,13 +981,15 @@ private fun MultiTouchTrackpadSurface(
                                         }
                                     }
                                     2 -> {
+                                        haptics.click()
                                         TrackpadSender.sendMouseButton(
                                             TrackpadSender.BUTTON_RIGHT,
                                             TrackpadSender.STATE_CLICK
                                         )
                                         onGestureLabel("2F Tap → Right Click")
                                     }
-                                    3 -> {
+                                    3 -> if (threeFingerMode != ThreeFingerMode.OFF) {
+                                        haptics.click()
                                         TrackpadSender.sendMouseButton(
                                             TrackpadSender.BUTTON_MIDDLE,
                                             TrackpadSender.STATE_CLICK
@@ -733,9 +997,12 @@ private fun MultiTouchTrackpadSurface(
                                         onGestureLabel("3F Tap → Middle Click")
                                     }
                                 }
+                            } else if (totalDistance >= 26f) {
+                                haptics.dragRelease()
                             }
                             maxPointers = 0
                             totalDistance = 0f
+                            dragHapticAccum = 0f
                             prevTwoFingerSpan = 0f
                             prevFourFingerSpread = 0f
                         }
@@ -791,9 +1058,9 @@ private fun MultiTouchTrackpadSurface(
             ) {
                 Text(
                     text = if (enableHoldForDeck) {
-                        "Hold pad for Deck · 2F Scroll/Pinch · 3F Spaces · 4F Desktop"
+                        "Hold pad for Deck · 2F Scroll/Pinch · Top Bar / 4F = Spaces"
                     } else {
-                        "1F Move/Tap · 2F Scroll/Pinch · 3F Spaces · 4F Desktop"
+                        "1F Move/Drag · 2F Scroll/Pinch · Top Bar / 4F = Spaces"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.68f),
