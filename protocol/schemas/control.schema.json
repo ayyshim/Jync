@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Jync Control Channel Schemas",
+  "$defs": {
+    "HelloMessage": {
+      "type": "object",
+      "required": ["protocolVersion", "deviceName", "osVersion"],
+      "properties": {
+        "protocolVersion": { "type": "integer", "const": 1 },
+        "deviceName": { "type": "string" },
+        "osVersion": { "type": "string" },
+        "screenWidth": { "type": "integer", "minimum": 0 },
+        "screenHeight": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "AppEntry": {
+      "type": "object",
+      "required": ["packageName", "label"],
+      "properties": {
+        "packageName": { "type": "string" },
+        "label": { "type": "string" },
+        "iconPngBase64": { "type": ["string", "null"] }
+      }
+    },
+    "LaunchAppRequest": {
+      "type": "object",
+      "required": ["packageName"],
+      "properties": {
+        "packageName": { "type": "string" },
+        "activityName": { "type": ["string", "null"] }
+      }
+    },
+    "ScreenStartRequest": {
+      "type": "object",
+      "required": ["width", "height", "bitrate", "fps", "codec"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 160 },
+        "height": { "type": "integer", "minimum": 160 },
+        "bitrate": { "type": "integer", "minimum": 500000 },
+        "fps": { "type": "integer", "minimum": 15, "maximum": 120 },
+        "codec": { "type": "string", "enum": ["h264", "h265"] }
+      }
+    },
+    "CameraControlRequest": {
+      "type": "object",
+      "properties": {
+        "lens": { "type": ["string", "null"], "enum": ["rear", "front", null] },
+        "torch": { "type": ["boolean", "null"] },
+        "width": { "type": ["integer", "null"], "minimum": 320 },
+        "height": { "type": ["integer", "null"], "minimum": 240 },
+        "fps": { "type": ["integer", "null"], "minimum": 15, "maximum": 60 },
+        "paused": { "type": ["boolean", "null"] }
+      }
+    },
+    "CameraStateEvent": {
+      "type": "object",
+      "required": ["active", "paused", "lens", "torch", "width", "height", "fps"],
+      "properties": {
+        "active": { "type": "boolean" },
+        "paused": { "type": "boolean" },
+        "lens": { "type": "string", "enum": ["rear", "front"] },
+        "torch": { "type": "boolean" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "fps": { "type": "integer" }
+      }
+    }
+  }
+}

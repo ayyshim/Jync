@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "magic": "JY",
+  "headerSize": 12,
+  "maxPayloadBytes": 16777216,
+  "defaultPorts": {
+    "adbForwardMuxPort": 27183,
+    "adbReverseFallbackPort": 27184,
+    "androidAbstractSocket": "jync_mux"
+  },
+  "channels": {
+    "control": 1,
+    "screenVideo": 2,
+    "cameraVideo": 3,
+    "notifications": 4,
+    "input": 5
+  },
+  "opcodes": {
+    "control": {
+      "hello": 1,
+      "ping": 2,
+      "pong": 3,
+      "appCatalogRequest": 16,
+      "appCatalogResponse": 17,
+      "launchApp": 18,
+      "screenStart": 19,
+      "screenStop": 20,
+      "screenKeyframe": 21,
+      "cameraStart": 32,
+      "cameraStop": 33,
+      "cameraControl": 34,
+      "cameraState": 35,
+      "clipboardSync": 48
+    },
+    "video": {
+      "configH264": 1,
+      "configH265": 2,
+      "frameIDR": 3,
+      "frameDelta": 4
+    },
+    "notifications": {
+      "posted": 1,
+      "removed": 2,
+      "dismiss": 3,
+      "reply": 4
+    },
+    "input": {
+      "androidTouch": 1,
+      "androidScroll": 2,
+      "androidKey": 3,
+      "androidText": 4,
+      "androidNav": 5,
+      "macMouseMove": 16,
+      "macMouseButton": 17,
+      "macScroll": 18,
+      "macKeyEvent": 19,
+      "macTextInput": 20
+    }
+  }
+}
