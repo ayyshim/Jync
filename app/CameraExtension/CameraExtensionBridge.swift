@@ -9,14 +9,40 @@ import StreamDecoder
 /// Installs/deactivates the bundled `JyncCameraExtension.systemextension` via `OSSystemExtensionManager`.
 @MainActor
 public final class CameraExtensionInstaller: NSObject, ObservableObject {
-    @Published public private(set) var statusText: String = "Not Installed"
+    @Published public private(set) var statusText: String = ""
     @Published public private(set) var isActive: Bool = false
+    @Published public private(set) var canActivateExtension: Bool = false
 
     public override init() {
         super.init()
+        evaluateBundleEnvironment()
+    }
+
+    public func evaluateBundleEnvironment() {
+        let bundleURL = Bundle.main.bundleURL
+        let extDir = bundleURL
+            .appendingPathComponent("Contents/Library/SystemExtensions", isDirectory: true)
+        let hasEmbeddedExtension = (try? FileManager.default.contentsOfDirectory(atPath: extDir.path))?
+            .contains(where: { $0.hasSuffix(".systemextension") }) ?? false
+        let isInApplications = bundleURL.path.hasPrefix("/Applications/")
+
+        if !hasEmbeddedExtension {
+            canActivateExtension = false
+            statusText = "Live preview works below. System-wide webcam (Zoom/Meet/OBS) requires signing via Xcode (`xcodegen generate`)."
+        } else if !isInApplications {
+            canActivateExtension = false
+            statusText = "Move Jync.app to /Applications to activate the CoreMediaIO System Extension."
+        } else {
+            canActivateExtension = true
+            statusText = isActive
+                ? "Active — Visible in Zoom, Meet, FaceTime & OBS"
+                : "Ready to install virtual webcam system extension"
+        }
     }
 
     public func activateExtension() {
+        evaluateBundleEnvironment()
+        guard canActivateExtension else { return }
         statusText = "Requesting system extension approval…"
         let request = OSSystemExtensionRequest.activationRequest(
             forExtensionWithIdentifier: JyncCameraIdentifiers.extensionBundleID,
@@ -225,6 +251,7 @@ public final class CMIOSinkStreamClient: @unchecked Sendable {
 public final class ContinuityCameraController: ObservableObject {
     @Published public private(set) var isStreaming: Bool = false
     @Published public private(set) var isPaused: Bool = false
+    @Published public private(set) var hasReceivedFrame: Bool = false
     @Published public private(set) var lens: CameraLens = .rear
     @Published public private(set) var torchEnabled: Bool = false
     @Published public private(set) var width: Int = 1920
@@ -244,11 +271,14 @@ public final class ContinuityCameraController: ObservableObject {
 
         let sink = self.sinkClient
         let preview = self.previewView
-        self.decoder.setFrameHandler { frame in
+        self.decoder.setFrameHandler { [weak self] frame in
             if let sampleBuffer = frame.makeSampleBuffer() {
                 sink.enqueue(sampleBuffer)
             }
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
+                if self?.hasReceivedFrame == false {
+                    self?.hasReceivedFrame = true
+                }
                 preview.submit(frame: frame)
             }
         }
@@ -308,6 +338,7 @@ public final class ContinuityCameraController: ObservableObject {
         sinkClient.disconnect()
         isStreaming = false
         isPaused = false
+        hasReceivedFrame = false
         torchEnabled = false
     }
 

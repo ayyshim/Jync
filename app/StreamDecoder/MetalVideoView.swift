@@ -95,7 +95,9 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         frameLock.unlock()
 
         DispatchQueue.main.async { [weak self] in
-            self?.setNeedsDisplay(self?.bounds ?? .zero)
+            guard let self else { return }
+            self.needsDisplay = true
+            self.draw()
         }
     }
 

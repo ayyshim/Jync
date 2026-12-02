@@ -1,18 +1,27 @@
 import Foundation
 import AppKit
 import SwiftUI
+import Combine
 import Multiplexer
 import StreamDecoder
+
+@MainActor
+final class AppWindowStreamState: ObservableObject {
+    @Published var hasReceivedFrame: Bool = false
+    @Published var resolutionText: String = ""
+}
 
 /// Minimal-chrome native macOS `NSWindowController` hosting a streamed Android app.
 @MainActor
 public final class AndroidAppWindowController: NSWindowController, NSWindowDelegate {
     public let app: AndroidAppInfo
     public let inputView: AndroidInputCaptureView
+    private let streamState = AppWindowStreamState()
 
     public var onFocus: ((AndroidAppInfo) -> Void)?
     public var onClose: ((AndroidAppInfo) -> Void)?
     public var onNavAction: ((AndroidNavAction) -> Void)?
+    public var onRequestRefresh: (() -> Void)?
 
     public init(
         app: AndroidAppInfo,
@@ -51,7 +60,9 @@ public final class AndroidAppWindowController: NSWindowController, NSWindowDeleg
         let hostView = AndroidAppChromeView(
             title: app.label,
             inputView: inputView,
-            onNav: { [weak self] nav in self?.onNavAction?(nav) }
+            streamState: streamState,
+            onNav: { [weak self] nav in self?.onNavAction?(nav) },
+            onRetryStream: { [weak self] in self?.onRequestRefresh?() }
         )
         window.contentView = NSHostingView(rootView: hostView)
     }
@@ -62,6 +73,10 @@ public final class AndroidAppWindowController: NSWindowController, NSWindowDeleg
     }
 
     public func submit(frame: DecodedVideoFrame) {
+        if !streamState.hasReceivedFrame {
+            streamState.hasReceivedFrame = true
+        }
+        streamState.resolutionText = "\(frame.width)×\(frame.height)"
         inputView.videoView.submit(frame: frame)
     }
 
@@ -83,12 +98,37 @@ private struct InputCaptureRepresentable: NSViewRepresentable {
 private struct AndroidAppChromeView: View {
     let title: String
     let inputView: AndroidInputCaptureView
+    @ObservedObject var streamState: AppWindowStreamState
     let onNav: (AndroidNavAction) -> Void
+    let onRetryStream: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            InputCaptureRepresentable(view: inputView)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack {
+                InputCaptureRepresentable(view: inputView)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if !streamState.hasReceivedFrame {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Waiting for Android screen stream…")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Text("Open Jync Companion on your phone and make sure \"Screen Capture (MediaProjection)\" is granted while the screen is unlocked.")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        Button("Retry Stream") {
+                            onRetryStream()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(20)
+                }
+            }
 
             HStack(spacing: 24) {
                 Button(action: { onNav(.back) }) {
@@ -110,10 +150,10 @@ private struct AndroidAppChromeView: View {
                 .buttonStyle(.plain)
             }
             .font(.system(size: 13, weight: .medium))
-            .foregroundColor(.white.opacity(0.8))
+            .foregroundColor(.white.opacity(0.85))
             .frame(maxWidth: .infinity)
-            .frame(height: 32)
-            .background(Color.black.opacity(0.75))
+            .frame(height: 34)
+            .background(Color.black.opacity(0.82))
         }
         .ignoresSafeArea(.container, edges: .top)
     }

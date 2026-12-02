@@ -159,6 +159,8 @@ public struct ADBRunner: Sendable {
     }
 
     public func launchApp(serial: String, packageName: String) async throws {
+        // Wake the device display if asleep before launching the target activity.
+        _ = try? await run(["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
         _ = try await run([
             "-s", serial,
             "shell", "monkey", "-p", packageName,

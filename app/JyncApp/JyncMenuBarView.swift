@@ -12,21 +12,42 @@ struct JyncMenuBarView: View {
     let openDashboard: () -> Void
 
     var body: some View {
+        MenuBarContentView(
+            coordinator: coordinator,
+            adb: coordinator.adb,
+            windows: coordinator.windows,
+            notifications: coordinator.notifications,
+            camera: coordinator.camera,
+            remoteInput: coordinator.remoteInput,
+            openDashboard: openDashboard
+        )
+    }
+}
+
+private struct MenuBarContentView: View {
+    @ObservedObject var coordinator: JyncCoordinator
+    @ObservedObject var adb: ADBConnectionManager
+    @ObservedObject var windows: AndroidWindowManager
+    @ObservedObject var notifications: NotificationBridge
+    @ObservedObject var camera: ContinuityCameraController
+    @ObservedObject var remoteInput: RemoteInputInjector
+    let openDashboard: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Header
             HStack(spacing: 10) {
                 Circle()
                     .fill(statusColor)
                     .frame(width: 9, height: 9)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(coordinator.adb.activeDevice?.displayName ?? coordinator.peerDeviceName)
+                    Text(adb.activeDevice?.displayName ?? coordinator.peerDeviceName)
                         .font(.headline)
                     Text(statusSubtitle)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                if let rtt = coordinator.rttMs, coordinator.adb.muxState == .connected {
+                if let rtt = coordinator.rttMs, adb.muxState == .connected {
                     Text("\(rtt) ms")
                         .font(.caption.monospacedDigit())
                         .padding(.horizontal, 6)
@@ -38,24 +59,25 @@ struct JyncMenuBarView: View {
 
             Divider()
 
-            // Quick Actions
             VStack(spacing: 6) {
                 Button {
-                    coordinator.windows.toggleLauncher()
+                    windows.toggleLauncher()
                 } label: {
                     Label("Android App Launcher", systemImage: "square.grid.2x2")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(adb.muxState != .connected)
 
                 HStack(spacing: 8) {
                     Button {
-                        coordinator.windows.openFullPhoneMirror()
+                        windows.openFullPhoneMirror()
                     } label: {
                         Label("Mirror Phone", systemImage: "iphone")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(adb.muxState != .connected)
 
                     Button {
                         openDashboard()
@@ -70,28 +92,22 @@ struct JyncMenuBarView: View {
 
             Divider()
 
-            // Feature Toggles
             VStack(spacing: 8) {
-                Toggle("Two-Way Notifications", isOn: Binding(
-                    get: { coordinator.notifications.isEnabled },
-                    set: { coordinator.notifications.isEnabled = $0 }
-                ))
-                Toggle("Wireless Trackpad & Keys", isOn: Binding(
-                    get: { coordinator.remoteInput.isEnabled },
-                    set: { coordinator.remoteInput.isEnabled = $0 }
-                ))
+                Toggle("Two-Way Notifications", isOn: $notifications.isEnabled)
+                Toggle("Wireless Trackpad & Keys", isOn: $remoteInput.isEnabled)
 
                 HStack {
                     Label("Continuity Camera", systemImage: "video")
                     Spacer()
-                    Button(coordinator.camera.isStreaming ? "Stop" : "Start") {
-                        if coordinator.camera.isStreaming {
-                            coordinator.camera.stopCamera()
+                    Button(camera.isStreaming ? "Stop" : "Start") {
+                        if camera.isStreaming {
+                            camera.stopCamera()
                         } else {
-                            coordinator.camera.startCamera()
+                            camera.startCamera()
                         }
                     }
                     .controlSize(.small)
+                    .disabled(adb.muxState != .connected && !camera.isStreaming)
                 }
             }
             .font(.subheadline)
@@ -100,7 +116,7 @@ struct JyncMenuBarView: View {
 
             HStack {
                 Button("Refresh Devices") {
-                    Task { await coordinator.adb.refreshDevices() }
+                    Task { await adb.refreshDevices(autoConnect: true) }
                 }
                 .buttonStyle(.link)
                 .font(.caption)
@@ -115,11 +131,11 @@ struct JyncMenuBarView: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 310)
     }
 
     private var statusColor: Color {
-        switch coordinator.adb.muxState {
+        switch adb.muxState {
         case .connected: return .green
         case .connecting: return .orange
         case .disconnected: return .gray
@@ -128,9 +144,9 @@ struct JyncMenuBarView: View {
     }
 
     private var statusSubtitle: String {
-        switch coordinator.adb.muxState {
+        switch adb.muxState {
         case .connected: return "Multiplexed ADB tunnel active"
-        case .connecting: return "Connecting to 127.0.0.1:\(coordinator.adb.localMuxPort)…"
+        case .connecting: return "Connecting to 127.0.0.1:\(adb.localMuxPort)…"
         case .disconnected: return "Ready to pair or connect"
         case .failed(let msg): return msg
         }

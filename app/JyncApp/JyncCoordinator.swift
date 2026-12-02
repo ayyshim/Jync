@@ -39,6 +39,15 @@ public final class JyncCoordinator: ObservableObject {
             self?.windows.openApp(packageName: packageName)
         }
 
+        // Bypass Android 10-15 background activity launch limits via ADB shell when opening apps.
+        windows.onLaunchPackageViaADB = { [weak self] packageName in
+            guard let self, let serial = self.adb.activeDevice?.serial else { return }
+            let runner = self.adb.runner
+            Task {
+                _ = try? await runner.launchApp(serial: serial, packageName: packageName)
+            }
+        }
+
         // Route CH_CONTROL frames to the appropriate subsystem.
         mux.register(channel: .control) { [weak self] frame in
             Task { @MainActor [weak self] in

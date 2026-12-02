@@ -18,6 +18,9 @@ public final class AndroidWindowManager: ObservableObject {
     private var windowControllers: [String: AndroidAppWindowController] = [:]
     private var launcherPanel: NSPanel?
 
+    /// Optional ADB-backed app launcher to bypass Android 10–15 background activity launch limits.
+    public var onLaunchPackageViaADB: ((String) -> Void)?
+
     public init(multiplexer: ChannelMultiplexer, decoder: VideoToolboxDecoder = VideoToolboxDecoder()) {
         self.multiplexer = multiplexer
         self.decoder = decoder
@@ -111,16 +114,20 @@ public final class AndroidWindowManager: ObservableObject {
             controller.onClose = { [weak self] closedApp in
                 self?.handleWindowClosed(closedApp)
             }
+            controller.onRequestRefresh = { [weak self] in
+                self?.startScreenStream()
+                self?.multiplexer.send(channel: .control, type: ControlOpcode.screenKeyframe.rawValue)
+            }
             windowControllers[app.packageName] = controller
             controller.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
 
         focusedPackageName = app.packageName
-        if !isStreaming {
-            startScreenStream()
-        }
+        // Always send SCREEN_START so Android resumes transmission + resends cached SPS/PPS + IDR.
+        startScreenStream()
         if shouldLaunchPackage {
+            onLaunchPackageViaADB?(app.packageName)
             multiplexer.sendJSON(
                 LaunchAppRequest(packageName: app.packageName),
                 channel: .control,
@@ -183,6 +190,7 @@ public final class AndroidWindowManager: ObservableObject {
         let changed = focusedPackageName != app.packageName
         focusedPackageName = app.packageName
         if changed && app.packageName != "__jync_full_mirror__" {
+            onLaunchPackageViaADB?(app.packageName)
             multiplexer.sendJSON(
                 LaunchAppRequest(packageName: app.packageName),
                 channel: .control,

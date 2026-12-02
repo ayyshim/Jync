@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Combine
@@ -14,6 +15,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     private let injectQueue = DispatchQueue(label: "dev.jync.remote-input", qos: .userInteractive)
     private let multiplexer: ChannelMultiplexer
     private var leftButtonDown = false
+    private var activeObserver: NSObjectProtocol?
 
     public init(multiplexer: ChannelMultiplexer) {
         self.multiplexer = multiplexer
@@ -22,19 +24,45 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         multiplexer.register(channel: .input) { [weak self] frame in
             self?.handleInputFrame(frame)
         }
+
+        // Silently refresh permission whenever the user switches back from System Settings.
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshPermission(prompt: false)
+        }
+    }
+
+    deinit {
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
     }
 
     @discardableResult
     public static func checkAccessibilityPermission(prompt: Bool) -> Bool {
+        if !prompt {
+            return AXIsProcessTrusted()
+        }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        let options = [key: prompt] as CFDictionary
+        let options = [key: true] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
+    }
+
+    public func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     public func refreshPermission(prompt: Bool = false) {
         let granted = Self.checkAccessibilityPermission(prompt: prompt)
         DispatchQueue.main.async {
-            self.accessibilityGranted = granted
+            if self.accessibilityGranted != granted {
+                self.accessibilityGranted = granted
+            }
         }
     }
 
