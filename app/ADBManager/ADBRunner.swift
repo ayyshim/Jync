@@ -167,4 +167,8 @@ public struct ADBRunner: Sendable {
             "-c", "android.intent.category.LAUNCHER", "1"
         ])
     }
+
+    public func forceStopApp(serial: String, packageName: String) async throws {
+        _ = try await run(["-s", serial, "shell", "am", "force-stop", packageName])
+    }
 }

@@ -21,6 +21,9 @@ public final class AndroidWindowManager: ObservableObject {
     /// Optional ADB-backed app launcher to bypass Android 10–15 background activity launch limits.
     public var onLaunchPackageViaADB: ((String) -> Void)?
 
+    /// Optional ADB-backed stopper invoked when closing an app's macOS window.
+    public var onClosePackageViaADB: ((String) -> Void)?
+
     public init(multiplexer: ChannelMultiplexer, decoder: VideoToolboxDecoder = VideoToolboxDecoder()) {
         self.multiplexer = multiplexer
         self.decoder = decoder
@@ -202,6 +205,9 @@ public final class AndroidWindowManager: ObservableObject {
 
     private func handleWindowClosed(_ app: AndroidAppInfo) {
         windowControllers.removeValue(forKey: app.packageName)
+        if app.packageName != "__jync_full_mirror__" {
+            onClosePackageViaADB?(app.packageName)
+        }
         if focusedPackageName == app.packageName {
             focusedPackageName = windowControllers.keys.first
         }

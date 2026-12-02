@@ -48,6 +48,15 @@ public final class JyncCoordinator: ObservableObject {
             }
         }
 
+        // Close the corresponding Android app when its macOS window is closed.
+        windows.onClosePackageViaADB = { [weak self] packageName in
+            guard let self, let serial = self.adb.activeDevice?.serial else { return }
+            let runner = self.adb.runner
+            Task {
+                _ = try? await runner.forceStopApp(serial: serial, packageName: packageName)
+            }
+        }
+
         // Route CH_CONTROL frames to the appropriate subsystem.
         mux.register(channel: .control) { [weak self] frame in
             Task { @MainActor [weak self] in
