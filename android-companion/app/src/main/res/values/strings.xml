@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Jync Companion</string>
+    <string name="notification_listener_label">Jync Notification Sync</string>
+    <string name="accessibility_service_label">Jync Remote Touch &amp; Input</string>
+    <string name="accessibility_service_description">Allows your paired Mac to tap, scroll, navigate, and type into Android apps streamed via Jync without root.</string>
+</resources>
