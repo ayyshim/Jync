@@ -6,17 +6,27 @@ import Multiplexer
 import StreamDecoder
 
 /// Coordinates the synced Android app catalog, floating Spotlight-style launcher,
-/// per-app native macOS `NSWindow` instances, and screen stream routing.
+/// per-app clean-cutout macOS `NSWindow` instances, bidirectional minimize/open sync,
+/// greyscale inactive frames, and screen stream routing.
 @MainActor
 public final class AndroidWindowManager: ObservableObject {
+    public static let fullMirrorPackage = "__jync_full_mirror__"
+
     @Published public private(set) var apps: [AndroidAppInfo] = []
     @Published public private(set) var focusedPackageName: String?
+    @Published public private(set) var activeAndroidPackage: String?
+    @Published public private(set) var isAndroidOnHome: Bool = false
     @Published public private(set) var isStreaming: Bool = false
 
     private let multiplexer: ChannelMultiplexer
     private let decoder: VideoToolboxDecoder
     private var windowControllers: [String: AndroidAppWindowController] = [:]
     private var launcherPanel: NSPanel?
+
+    // Short grace period right after Mac launches an app so initial frames route to it
+    // before Android emits TYPE_WINDOW_STATE_CHANGED.
+    private var launchGracePackage: String?
+    private var launchGraceUntil: Date = .distantPast
 
     /// Optional ADB-backed app launcher to bypass Android 10–15 background activity launch limits.
     public var onLaunchPackageViaADB: ((String) -> Void)?
@@ -40,9 +50,20 @@ public final class AndroidWindowManager: ObservableObject {
     }
 
     public func handleControlFrame(_ frame: WireFrame) {
-        guard frame.type == ControlOpcode.appCatalogResponse.rawValue else { return }
-        if let response = multiplexer.decodeJSON(AppCatalogResponse.self, from: frame) {
-            self.apps = response.apps.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+        guard let opcode = ControlOpcode(rawValue: frame.type) else { return }
+        switch opcode {
+        case .appCatalogResponse:
+            if let response = multiplexer.decodeJSON(AppCatalogResponse.self, from: frame) {
+                self.apps = response.apps.sorted {
+                    $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending
+                }
+            }
+        case .foregroundApp:
+            if let ev = multiplexer.decodeJSON(ForegroundAppEvent.self, from: frame) {
+                handleAndroidForegroundChanged(packageName: ev.packageName, isHome: ev.isHome)
+            }
+        default:
+            break
         }
     }
 
@@ -69,7 +90,7 @@ public final class AndroidWindowManager: ObservableObject {
     }
 
     public func openFullPhoneMirror() {
-        let mirrorApp = AndroidAppInfo(packageName: "__jync_full_mirror__", label: "Android Mirror")
+        let mirrorApp = AndroidAppInfo(packageName: Self.fullMirrorPackage, label: "Android Mirror")
         openApp(mirrorApp, shouldLaunchPackage: false)
     }
 
@@ -83,6 +104,9 @@ public final class AndroidWindowManager: ObservableObject {
         closeLauncher()
 
         if let existing = windowControllers[app.packageName] {
+            if existing.window?.isMiniaturized == true {
+                existing.deminiaturizeFromAndroid()
+            }
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -114,6 +138,15 @@ public final class AndroidWindowManager: ObservableObject {
             controller.onFocus = { [weak self] focusedApp in
                 self?.handleWindowFocused(focusedApp)
             }
+            controller.onUserMinimize = { [weak self] minimizedApp in
+                self?.handleUserMinimizedWindow(minimizedApp)
+            }
+            controller.onUserDeminiaturize = { [weak self] restoredApp in
+                self?.handleUserRestoredWindow(restoredApp)
+            }
+            controller.onResumeInactiveTap = { [weak self] tappedApp in
+                self?.activateAndroidAppWindow(tappedApp)
+            }
             controller.onClose = { [weak self] closedApp in
                 self?.handleWindowClosed(closedApp)
             }
@@ -126,18 +159,7 @@ public final class AndroidWindowManager: ObservableObject {
             NSApp.activate(ignoringOtherApps: true)
         }
 
-        focusedPackageName = app.packageName
-        // Always send SCREEN_START so Android resumes transmission + resends cached SPS/PPS + IDR.
-        startScreenStream()
-        if shouldLaunchPackage {
-            onLaunchPackageViaADB?(app.packageName)
-            multiplexer.sendJSON(
-                LaunchAppRequest(packageName: app.packageName),
-                channel: .control,
-                type: ControlOpcode.launchApp.rawValue
-            )
-        }
-        multiplexer.send(channel: .control, type: ControlOpcode.screenKeyframe.rawValue)
+        activateAndroidAppWindow(app, launchPackage: shouldLaunchPackage)
     }
 
     // MARK: - Spotlight-Style Floating App Launcher
@@ -179,39 +201,165 @@ public final class AndroidWindowManager: ObservableObject {
         launcherPanel = nil
     }
 
-    // MARK: - Frame Routing
+    // MARK: - Bidirectional Android ↔ Mac Sync & Frame Routing
 
-    private func routeDecodedFrame(_ frame: DecodedVideoFrame) {
-        if let focused = focusedPackageName, let controller = windowControllers[focused] {
-            controller.submit(frame: frame)
+    private func handleAndroidForegroundChanged(packageName: String, isHome: Bool) {
+        let previousActivePkg = activeAndroidPackage
+        activeAndroidPackage = packageName
+        isAndroidOnHome = isHome
+
+        // Ignore transient stale events during the short window right after Mac explicitly launches an app.
+        if Date() < launchGraceUntil, let gracePkg = launchGracePackage, packageName != gracePkg {
             return
         }
-        windowControllers.values.first?.submit(frame: frame)
+
+        if isHome {
+            // User minimized app to Home on Android -> freeze frames greyscale & minimize the active app frame in sync!
+            for (pkg, ctrl) in windowControllers where pkg != Self.fullMirrorPackage {
+                ctrl.setActive(false)
+                if pkg == previousActivePkg || pkg == focusedPackageName {
+                    ctrl.miniaturizeFromAndroid()
+                }
+            }
+            pauseStreamIfNoVisibleActiveFrames()
+            return
+        }
+
+        // User opened/maximized/switched to `packageName` on Android!
+        var matchedOpenFrame = false
+        for (pkg, ctrl) in windowControllers {
+            if pkg == Self.fullMirrorPackage {
+                ctrl.setActive(true)
+            } else if pkg == packageName {
+                matchedOpenFrame = true
+                focusedPackageName = packageName
+                if ctrl.window?.isMiniaturized == true {
+                    ctrl.deminiaturizeFromAndroid()
+                }
+                ctrl.setActive(true)
+            } else {
+                // Other open app frames become inactive -> freeze on their greyscaled last frame!
+                ctrl.setActive(false)
+            }
+        }
+
+        if matchedOpenFrame {
+            if !isStreaming {
+                startScreenStream()
+            }
+            multiplexer.send(channel: .control, type: ControlOpcode.screenKeyframe.rawValue)
+        }
     }
 
-    private func handleWindowFocused(_ app: AndroidAppInfo) {
-        let changed = focusedPackageName != app.packageName
+    private func activateAndroidAppWindow(_ app: AndroidAppInfo, launchPackage: Bool = true) {
+        let isMirror = (app.packageName == Self.fullMirrorPackage)
         focusedPackageName = app.packageName
-        if changed && app.packageName != "__jync_full_mirror__" {
+
+        if !isMirror {
+            launchGracePackage = app.packageName
+            launchGraceUntil = Date().addingTimeInterval(1.6)
+            activeAndroidPackage = app.packageName
+            isAndroidOnHome = false
+        }
+
+        for (pkg, ctrl) in windowControllers {
+            if pkg == Self.fullMirrorPackage {
+                ctrl.setActive(true)
+            } else {
+                ctrl.setActive(pkg == app.packageName)
+            }
+        }
+
+        startScreenStream()
+        if launchPackage && !isMirror {
             onLaunchPackageViaADB?(app.packageName)
             multiplexer.sendJSON(
                 LaunchAppRequest(packageName: app.packageName),
                 channel: .control,
                 type: ControlOpcode.launchApp.rawValue
             )
-            multiplexer.send(channel: .control, type: ControlOpcode.screenKeyframe.rawValue)
         }
+        multiplexer.send(channel: .control, type: ControlOpcode.screenKeyframe.rawValue)
+    }
+
+    private func routeDecodedFrame(_ frame: DecodedVideoFrame) {
+        // Full phone mirror always receives live frames if visible.
+        if let mirror = windowControllers[Self.fullMirrorPackage],
+           mirror.window?.isMiniaturized != true {
+            mirror.submit(frame: frame)
+        }
+
+        // Determine which specific Android app window owns this decoded frame.
+        let targetPkg: String?
+        if Date() < launchGraceUntil, let gracePkg = launchGracePackage {
+            targetPkg = gracePkg
+        } else if !isAndroidOnHome, let activePkg = activeAndroidPackage {
+            targetPkg = activePkg
+        } else if activeAndroidPackage == nil {
+            // Accessibility foreground sync not yet received — fall back to focused package.
+            targetPkg = focusedPackageName
+        } else {
+            targetPkg = nil
+        }
+
+        if let pkg = targetPkg,
+           pkg != Self.fullMirrorPackage,
+           let ctrl = windowControllers[pkg],
+           ctrl.isActiveApp,
+           ctrl.window?.isMiniaturized != true {
+            ctrl.submit(frame: frame)
+        }
+    }
+
+    private func handleWindowFocused(_ app: AndroidAppInfo) {
+        let isMirror = (app.packageName == Self.fullMirrorPackage)
+        let needsReactivate = focusedPackageName != app.packageName
+            || (!isMirror && activeAndroidPackage != app.packageName)
+            || windowControllers[app.packageName]?.isActiveApp == false
+
+        if needsReactivate {
+            activateAndroidAppWindow(app, launchPackage: !isMirror)
+        }
+    }
+
+    private func handleUserMinimizedWindow(_ app: AndroidAppInfo) {
+        guard let ctrl = windowControllers[app.packageName] else { return }
+        ctrl.setActive(false)
+
+        if app.packageName != Self.fullMirrorPackage,
+           (activeAndroidPackage == app.packageName || focusedPackageName == app.packageName) {
+            // Minimize the active app on Android to Home in sync!
+            multiplexer.send(
+                channel: .input,
+                type: InputOpcode.androidNav.rawValue,
+                payload: Data([AndroidNavAction.home.rawValue])
+            )
+            isAndroidOnHome = true
+        }
+
+        pauseStreamIfNoVisibleActiveFrames()
+    }
+
+    private func handleUserRestoredWindow(_ app: AndroidAppInfo) {
+        activateAndroidAppWindow(app, launchPackage: app.packageName != Self.fullMirrorPackage)
     }
 
     private func handleWindowClosed(_ app: AndroidAppInfo) {
         windowControllers.removeValue(forKey: app.packageName)
-        if app.packageName != "__jync_full_mirror__" {
+        if app.packageName != Self.fullMirrorPackage {
             onClosePackageViaADB?(app.packageName)
         }
         if focusedPackageName == app.packageName {
             focusedPackageName = windowControllers.keys.first
         }
-        if windowControllers.isEmpty && isStreaming {
+        pauseStreamIfNoVisibleActiveFrames()
+    }
+
+    private func pauseStreamIfNoVisibleActiveFrames() {
+        let hasVisibleActive = windowControllers.values.contains { ctrl in
+            ctrl.window?.isMiniaturized != true && ctrl.isActiveApp
+        }
+        if !hasVisibleActive && isStreaming {
             stopScreenStream()
         }
     }
