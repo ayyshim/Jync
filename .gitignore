@@ -5,6 +5,8 @@
 macos-app/.build/
 macos-app/.swiftpm/
 macos-app/DerivedData/
+macos-app/dist/
+macos-app/*.xcodeproj/
 *.xcuserstate
 *.dSYM.zip
 *.dSYM

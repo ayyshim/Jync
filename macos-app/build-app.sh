@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Packages a local Jync.app bundle directly from SwiftPM without needing XcodeGen.
+# Note: Bundling & activating the CoreMediaIO system extension (CMIOExtension)
+# still requires signing with an Apple Developer Team ID in Xcode via project.yml.
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONFIG="${1:-release}"
+APP_DIR="$SCRIPT_DIR/dist/Jync.app"
+
+cd "$SCRIPT_DIR"
+echo "Building JyncApp ($CONFIG)..."
+swift build -c "$CONFIG" --product JyncApp
+
+BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/JyncApp"
+
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/JyncApp"
+
+cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Jync</string>
+    <key>CFBundleExecutable</key>
+    <string>JyncApp</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.jync.macos.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Jync</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Jync discovers Android devices running Wireless Debugging on your local network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_adb-tls-pairing._tcp</string>
+        <string>_adb-tls-connect._tcp</string>
+    </array>
+</dict>
+</plist>
+EOF
+
+echo "Ad-hoc signing $APP_DIR..."
+codesign --force --deep --sign - "$APP_DIR"
+
+echo "Done! Launch with: open \"$APP_DIR\""
