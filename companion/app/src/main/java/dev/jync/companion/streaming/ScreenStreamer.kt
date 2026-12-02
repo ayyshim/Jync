@@ -19,8 +19,15 @@ import dev.jync.companion.connection.WireProtocol
 /**
  * Unrooted Android display streamer built directly on `MediaProjection` + `VirtualDisplay`
  * + hardware `MediaCodec` (H.264 / H.265) without any `scrcpy` dependency.
+ *
+ * Keeps the single-use Android 14/15 `MediaProjection` alive across Mac window switches,
+ * caches codec SPS/PPS/VPS config packets so newly opened Mac windows decode immediately,
+ * and notifies listeners if the OS revokes projection (e.g., screen lock).
  */
-class ScreenStreamer(private val context: Context) {
+class ScreenStreamer(
+    private val context: Context,
+    private val onProjectionStopped: () -> Unit = {}
+) {
     companion object {
         private const val TAG = "JyncScreenStreamer"
     }
@@ -33,13 +40,20 @@ class ScreenStreamer(private val context: Context) {
     private var isHevc: Boolean = false
 
     @Volatile
+    private var lastCodecConfig: ByteArray? = null
+
+    @Volatile
+    private var transmitFrames: Boolean = false
+
+    @Volatile
     var isStreaming: Boolean = false
         private set
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             Log.i(TAG, "MediaProjection revoked by system/user")
-            stop()
+            releaseAll()
+            onProjectionStopped()
         }
     }
 
@@ -51,13 +65,23 @@ class ScreenStreamer(private val context: Context) {
         fps: Int,
         useHevc: Boolean
     ) {
-        stop()
+        // On Android 14/15, MediaProjection is single-use: if already running with the
+        // same projection instance, simply resume transmission, resend SPS/PPS, and force IDR.
+        if (mediaProjection === projection && codec != null && virtualDisplay != null) {
+            transmitFrames = true
+            isStreaming = true
+            resendConfigAndKeyframe()
+            Log.i(TAG, "Resumed existing screen stream and resent codec config + IDR")
+            return
+        }
 
-        // Ensure even dimensions required by hardware video encoders.
+        releaseAll()
+
         val encWidth = width and 1.inv()
         val encHeight = height and 1.inv()
         val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         isHevc = useHevc
+        lastCodecConfig = null
 
         val thread = HandlerThread("JyncScreenEncoder").apply { start() }
         codecThread = thread
@@ -68,9 +92,9 @@ class ScreenStreamer(private val context: Context) {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                setInteger(MediaFormat.KEY_PRIORITY, 0) // real-time
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
 
             val encoder = MediaCodec.createEncoderByType(mime)
@@ -97,12 +121,34 @@ class ScreenStreamer(private val context: Context) {
             codec = encoder
             inputSurface = surface
             virtualDisplay = display
+            transmitFrames = true
             isStreaming = true
             Log.i(TAG, "Screen stream started (${encWidth}x${encHeight} @ ${fps}fps, $mime)")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start screen stream: ${e.message}", e)
-            stop()
+            releaseAll()
+            onProjectionStopped()
         }
+    }
+
+    /**
+     * Pauses frame transmission without destroying the single-use MediaProjection session.
+     */
+    fun pauseTransmission() {
+        transmitFrames = false
+        isStreaming = false
+    }
+
+    fun resendConfigAndKeyframe() {
+        lastCodecConfig?.let { cfg ->
+            val opcode = if (isHevc) {
+                WireProtocol.VideoOpcode.CONFIG_H265
+            } else {
+                WireProtocol.VideoOpcode.CONFIG_H264
+            }
+            MuxServer.send(WireProtocol.Channel.SCREEN_VIDEO, opcode, cfg)
+        }
+        requestKeyframe()
     }
 
     fun requestKeyframe() {
@@ -117,8 +163,11 @@ class ScreenStreamer(private val context: Context) {
         }
     }
 
-    fun stop() {
+    fun releaseAll() {
+        transmitFrames = false
         isStreaming = false
+        lastCodecConfig = null
+
         try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
 
@@ -137,9 +186,7 @@ class ScreenStreamer(private val context: Context) {
     }
 
     private val encoderCallback = object : MediaCodec.Callback() {
-        override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
-            // Surface input mode does not use byte input buffers.
-        }
+        override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
 
         override fun onOutputBufferAvailable(
             codec: MediaCodec,
@@ -159,13 +206,16 @@ class ScreenStreamer(private val context: Context) {
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
 
                         if (isConfig) {
-                            val opcode = if (isHevc) {
-                                WireProtocol.VideoOpcode.CONFIG_H265
-                            } else {
-                                WireProtocol.VideoOpcode.CONFIG_H264
+                            lastCodecConfig = bytes
+                            if (transmitFrames) {
+                                val opcode = if (isHevc) {
+                                    WireProtocol.VideoOpcode.CONFIG_H265
+                                } else {
+                                    WireProtocol.VideoOpcode.CONFIG_H264
+                                }
+                                MuxServer.send(WireProtocol.Channel.SCREEN_VIDEO, opcode, bytes)
                             }
-                            MuxServer.send(WireProtocol.Channel.SCREEN_VIDEO, opcode, bytes)
-                        } else {
+                        } else if (transmitFrames) {
                             val opcode = if (isKey) {
                                 WireProtocol.VideoOpcode.FRAME_IDR
                             } else {
@@ -187,7 +237,8 @@ class ScreenStreamer(private val context: Context) {
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
             Log.e(TAG, "Screen MediaCodec error: ${e.message}", e)
-            stop()
+            releaseAll()
+            onProjectionStopped()
         }
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {

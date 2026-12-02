@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -82,6 +83,7 @@ class JyncForegroundService : LifecycleService() {
     private lateinit var cameraStreamer: ContinuityCameraStreamer
 
     private var mediaProjection: MediaProjection? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -89,7 +91,14 @@ class JyncForegroundService : LifecycleService() {
         createNotificationChannel()
         promoteForeground(includeMediaProjection = false, includeCamera = false)
 
-        screenStreamer = ScreenStreamer(this)
+        screenStreamer = ScreenStreamer(this) {
+            // Invoked when Android 14/15 revokes MediaProjection (e.g., screen locked).
+            mediaProjection = null
+            _screenConsentGranted.value = false
+            _screenStreaming.value = false
+            releaseScreenWakeLock()
+            Log.i(TAG, "MediaProjection ended — consent cleared")
+        }
         appCatalog = AppCatalogProvider(this)
         cameraStreamer = ContinuityCameraStreamer(this, this)
 
@@ -99,8 +108,10 @@ class JyncForegroundService : LifecycleService() {
 
         MuxServer.onClientConnected = { sendHello() }
         MuxServer.onClientDisconnected = {
-            screenStreamer.stop()
+            // Pause frame transmission without destroying single-use MediaProjection.
+            screenStreamer.pauseTransmission()
             _screenStreaming.value = false
+            releaseScreenWakeLock()
             cameraStreamer.stop()
         }
 
@@ -132,9 +143,11 @@ class JyncForegroundService : LifecycleService() {
                 if (resultCode == Activity.RESULT_OK && resultData != null) {
                     promoteForeground(includeMediaProjection = true, includeCamera = hasCameraPermission())
                     val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    screenStreamer.releaseAll()
                     mediaProjection?.stop()
                     mediaProjection = mpm.getMediaProjection(resultCode, resultData)
                     _screenConsentGranted.value = (mediaProjection != null)
+                    Log.i(TAG, "MediaProjection consent granted: ${_screenConsentGranted.value}")
                 }
             }
             ACTION_STOP -> {
@@ -145,7 +158,8 @@ class JyncForegroundService : LifecycleService() {
     }
 
     override fun onDestroy() {
-        screenStreamer.stop()
+        releaseScreenWakeLock()
+        screenStreamer.releaseAll()
         cameraStreamer.stop()
         mediaProjection?.stop()
         mediaProjection = null
@@ -212,8 +226,11 @@ class JyncForegroundService : LifecycleService() {
                 val projection = mediaProjection
                 if (projection == null) {
                     Log.w(TAG, "SCREEN_START requested before MediaProjection permission granted")
+                    _screenConsentGranted.value = false
+                    _screenStreaming.value = false
                     return
                 }
+                acquireScreenWakeLock()
                 val metrics = resources.displayMetrics
                 val width = json.optInt("width", metrics.widthPixels).coerceAtMost(metrics.widthPixels)
                 val height = json.optInt("height", metrics.heightPixels).coerceAtMost(metrics.heightPixels)
@@ -225,11 +242,12 @@ class JyncForegroundService : LifecycleService() {
                 _screenStreaming.value = screenStreamer.isStreaming
             }
             WireProtocol.ControlOpcode.SCREEN_STOP -> {
-                screenStreamer.stop()
+                screenStreamer.pauseTransmission()
                 _screenStreaming.value = false
+                releaseScreenWakeLock()
             }
             WireProtocol.ControlOpcode.SCREEN_KEYFRAME -> {
-                screenStreamer.requestKeyframe()
+                screenStreamer.resendConfigAndKeyframe()
             }
             WireProtocol.ControlOpcode.CAMERA_START -> {
                 if (!hasCameraPermission()) {
@@ -252,6 +270,33 @@ class JyncForegroundService : LifecycleService() {
                 cameraStreamer.applyControl(json)
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireScreenWakeLock() {
+        try {
+            if (screenWakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            // Keep screen dimly awake while streaming so Android 15 does not lock and revoke MediaProjection.
+            val lock = pm.newWakeLock(
+                PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "Jync::ScreenStreamingWakeLock"
+            )
+            lock.setReferenceCounted(false)
+            lock.acquire(60 * 60 * 1000L) // up to 1 hour, released immediately when streaming stops
+            screenWakeLock = lock
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire screen wake lock: ${e.message}")
+        }
+    }
+
+    private fun releaseScreenWakeLock() {
+        try {
+            if (screenWakeLock?.isHeld == true) {
+                screenWakeLock?.release()
+            }
+        } catch (_: Exception) {}
+        screenWakeLock = null
     }
 
     private fun sendHello() {
