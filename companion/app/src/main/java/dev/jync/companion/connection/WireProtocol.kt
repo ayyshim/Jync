@@ -68,6 +68,7 @@ object WireProtocol {
         const val MAC_SCROLL: Byte = 0x12
         const val MAC_KEY_EVENT: Byte = 0x13
         const val MAC_TEXT_INPUT: Byte = 0x14
+        const val MAC_GESTURE: Byte = 0x15
     }
 }
 

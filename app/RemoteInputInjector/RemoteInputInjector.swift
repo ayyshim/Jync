@@ -11,6 +11,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     @Published public private(set) var accessibilityGranted: Bool = false
     @Published public var isEnabled: Bool = true
     @Published public var pointerSensitivity: Double = 1.4
+    @Published public var naturalScrolling: Bool = true
 
     private let injectQueue = DispatchQueue(label: "dev.jync.remote-input", qos: .userInteractive)
     private let multiplexer: ChannelMultiplexer
@@ -96,6 +97,11 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
             injectQueue.async { [weak self] in
                 self?.injectUnicodeText(text)
             }
+        case .macGesture:
+            guard let raw = frame.payload.first, let gesture = MacGestureKind(rawValue: raw) else { return }
+            injectQueue.async { [weak self] in
+                self?.injectGesture(gesture)
+            }
         case .androidTouch, .androidScroll, .androidKey, .androidText, .androidNav:
             break
         }
@@ -123,8 +129,13 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     private func injectMouseMove(dx: Double, dy: Double) {
         let current = currentCursorLocation()
         let bounds = desktopBounds()
-        let nextX = max(bounds.minX, min(bounds.maxX - 1, current.x + dx * pointerSensitivity))
-        let nextY = max(bounds.minY, min(bounds.maxY - 1, current.y + dy * pointerSensitivity))
+        // Smooth macOS-like acceleration curve: precise at low speed, sweeping at high speed.
+        let speed = hypot(dx, dy)
+        let accel = 1.0 + min(speed / 18.0, 2.2)
+        let scaledX = dx * pointerSensitivity * accel
+        let scaledY = dy * pointerSensitivity * accel
+        let nextX = max(bounds.minX, min(bounds.maxX - 1, current.x + scaledX))
+        let nextY = max(bounds.minY, min(bounds.maxY - 1, current.y + scaledY))
         let target = CGPoint(x: nextX, y: nextY)
 
         let eventType: CGEventType = leftButtonDown ? .leftMouseDragged : .mouseMoved
@@ -136,8 +147,8 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         ) else {
             return
         }
-        event.setDoubleValueField(.mouseEventDeltaX, value: dx * pointerSensitivity)
-        event.setDoubleValueField(.mouseEventDeltaY, value: dy * pointerSensitivity)
+        event.setDoubleValueField(.mouseEventDeltaX, value: scaledX)
+        event.setDoubleValueField(.mouseEventDeltaY, value: scaledY)
         event.post(tap: .cghidEventTap)
     }
 
@@ -183,17 +194,48 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     }
 
     private func injectScroll(dx: Int32, dy: Int32) {
+        let sign: Int32 = naturalScrolling ? 1 : -1
         guard let event = CGEvent(
             scrollWheelEvent2Source: nil,
             units: .pixel,
             wheelCount: 2,
-            wheel1: dy,
-            wheel2: dx,
+            wheel1: dy * sign,
+            wheel2: dx * sign,
             wheel3: 0
         ) else {
             return
         }
         event.post(tap: .cghidEventTap)
+    }
+
+    private func injectGesture(_ gesture: MacGestureKind) {
+        switch gesture {
+        case .missionControl:
+            postKeyCombo(keyCode: 126, flags: .maskControl) // Ctrl + Up
+        case .appExpose:
+            postKeyCombo(keyCode: 125, flags: .maskControl) // Ctrl + Down
+        case .spaceLeft:
+            postKeyCombo(keyCode: 123, flags: .maskControl) // Ctrl + Left
+        case .spaceRight:
+            postKeyCombo(keyCode: 124, flags: .maskControl) // Ctrl + Right
+        case .showDesktop:
+            postKeyCombo(keyCode: 103, flags: [])           // F11
+        case .launchpad:
+            postKeyCombo(keyCode: 49, flags: .maskCommand)  // Cmd + Space (Spotlight/Launch)
+        case .zoomIn:
+            postKeyCombo(keyCode: 24, flags: .maskCommand)  // Cmd + '='
+        case .zoomOut:
+            postKeyCombo(keyCode: 27, flags: .maskCommand)  // Cmd + '-'
+        case .navBack:
+            postKeyCombo(keyCode: 33, flags: .maskCommand)  // Cmd + '['
+        case .navForward:
+            postKeyCombo(keyCode: 30, flags: .maskCommand)  // Cmd + ']'
+        }
+    }
+
+    private func postKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
+        postKey(keyCode: keyCode, keyDown: true, flags: flags)
+        postKey(keyCode: keyCode, keyDown: false, flags: flags)
     }
 
     private func injectKeyEvent(_ ev: MacKeyEvent) {

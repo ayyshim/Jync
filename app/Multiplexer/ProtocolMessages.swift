@@ -45,6 +45,7 @@ public enum InputOpcode: UInt8, Sendable {
     case macScroll = 0x12
     case macKeyEvent = 0x13
     case macTextInput = 0x14
+    case macGesture = 0x15
 }
 
 // MARK: - Control Messages (JSON)
@@ -488,6 +489,19 @@ public struct MacScrollEvent: Equatable, Sendable {
         let i = data.startIndex
         return MacScrollEvent(dx: readInt16BE(data, at: i), dy: readInt16BE(data, at: i + 2))
     }
+}
+
+public enum MacGestureKind: UInt8, Equatable, Sendable {
+    case missionControl = 0x01
+    case appExpose = 0x02
+    case spaceLeft = 0x03
+    case spaceRight = 0x04
+    case showDesktop = 0x05
+    case launchpad = 0x06
+    case zoomIn = 0x07
+    case zoomOut = 0x08
+    case navBack = 0x09
+    case navForward = 0x0A
 }
 
 public struct MacKeyModifiers: OptionSet, Equatable, Sendable {

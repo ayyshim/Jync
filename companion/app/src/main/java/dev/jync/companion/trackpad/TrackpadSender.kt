@@ -6,8 +6,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Compact big-endian binary input encoder sending Android trackpad and keyboard events
- * over Channel `0x05` to macOS CoreGraphics `CGEvent`.
+ * Compact big-endian binary input encoder sending Android multi-touch trackpad gestures
+ * and keyboard events over Channel `0x05` to macOS CoreGraphics `CGEvent`.
  */
 object TrackpadSender {
     const val BUTTON_LEFT: Byte = 0
@@ -28,6 +28,18 @@ object TrackpadSender {
     const val MOD_SHIFT: Int = 1 shl 1
     const val MOD_OPTION: Int = 1 shl 2
     const val MOD_CTRL: Int = 1 shl 3
+
+    // macOS Gesture opcodes matching `MacGestureKind`
+    const val GESTURE_MISSION_CONTROL: Byte = 0x01
+    const val GESTURE_APP_EXPOSE: Byte = 0x02
+    const val GESTURE_SPACE_LEFT: Byte = 0x03
+    const val GESTURE_SPACE_RIGHT: Byte = 0x04
+    const val GESTURE_SHOW_DESKTOP: Byte = 0x05
+    const val GESTURE_LAUNCHPAD: Byte = 0x06
+    const val GESTURE_ZOOM_IN: Byte = 0x07
+    const val GESTURE_ZOOM_OUT: Byte = 0x08
+    const val GESTURE_NAV_BACK: Byte = 0x09
+    const val GESTURE_NAV_FORWARD: Byte = 0x0A
 
     // Common macOS virtual keycodes (Carbon HIToolbox kVK_*)
     const val KVK_RETURN: Int = 36
@@ -67,6 +79,10 @@ object TrackpadSender {
             .putShort(clampedDy)
             .array()
         MuxServer.send(WireProtocol.Channel.INPUT, WireProtocol.InputOpcode.MAC_SCROLL, payload)
+    }
+
+    fun sendGesture(gestureCode: Byte) {
+        MuxServer.send(WireProtocol.Channel.INPUT, WireProtocol.InputOpcode.MAC_GESTURE, byteArrayOf(gestureCode))
     }
 
     fun sendKeyPress(macKeyCode: Int, modifiers: Int = 0) {
