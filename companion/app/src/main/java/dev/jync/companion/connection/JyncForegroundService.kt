@@ -191,6 +191,10 @@ class JyncForegroundService : LifecycleService() {
         cameraStreamer.applyControl(JSONObject().put("lens", next))
     }
 
+    fun attachCameraPreviewSurface(surface: android.view.Surface?) {
+        cameraStreamer.attachPreviewSurface(surface)
+    }
+
     private fun handleControlFrame(frame: WireFrame) {
         val text = frame.payload.toString(Charsets.UTF_8)
         val json = runCatching { if (text.isBlank()) JSONObject() else JSONObject(text) }.getOrNull()

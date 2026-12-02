@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CoreMedia
 import CoreMediaIO
 import SystemExtensions
@@ -254,9 +255,15 @@ public final class ContinuityCameraController: ObservableObject {
     @Published public private(set) var hasReceivedFrame: Bool = false
     @Published public private(set) var lens: CameraLens = .rear
     @Published public private(set) var torchEnabled: Bool = false
-    @Published public private(set) var width: Int = 1920
-    @Published public private(set) var height: Int = 1080
+    @Published public private(set) var width: Int = 1280
+    @Published public private(set) var height: Int = 720
     @Published public private(set) var fps: Int = 30
+    @Published public var rotationDegrees: Int = 90 {
+        didSet {
+            previewView.rotationDegrees = rotationDegrees
+            popoutVideoView?.rotationDegrees = rotationDegrees
+        }
+    }
 
     public let previewView = MetalVideoView()
     public let installer = CameraExtensionInstaller()
@@ -265,21 +272,26 @@ public final class ContinuityCameraController: ObservableObject {
     private let decoder = VideoToolboxDecoder()
     private let sinkClient = CMIOSinkStreamClient()
     private var clientObserver: NSObjectProtocol?
+    private var popoutWindow: NSWindow?
+    private var popoutVideoView: MetalVideoView?
 
     public init(multiplexer: ChannelMultiplexer) {
         self.multiplexer = multiplexer
 
         let sink = self.sinkClient
         let preview = self.previewView
+        preview.rotationDegrees = self.rotationDegrees
         self.decoder.setFrameHandler { [weak self] frame in
             if let sampleBuffer = frame.makeSampleBuffer() {
                 sink.enqueue(sampleBuffer)
             }
             Task { @MainActor [weak self] in
-                if self?.hasReceivedFrame == false {
-                    self?.hasReceivedFrame = true
+                guard let self else { return }
+                if !self.hasReceivedFrame {
+                    self.hasReceivedFrame = true
                 }
                 preview.submit(frame: frame)
+                self.popoutVideoView?.submit(frame: frame)
             }
         }
 
@@ -323,6 +335,46 @@ public final class ContinuityCameraController: ObservableObject {
         width = state.width
         height = state.height
         fps = state.fps
+        if let rot = state.rotationDegrees {
+            rotationDegrees = rot
+        }
+        let mirrored = (state.lens == .front)
+        previewView.isMirrored = mirrored
+        popoutVideoView?.isMirrored = mirrored
+    }
+
+    public func rotateClockwise() {
+        rotationDegrees = (rotationDegrees + 90) % 360
+    }
+
+    /// Opens a clean borderless live camera feed window suitable for OBS Virtual Camera capture
+    /// (enables immediate Google Meet / Zoom usage even without an Apple Developer Team ID).
+    public func openPopoutFeedWindow() {
+        if let existing = popoutWindow, existing.isVisible {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let video = MetalVideoView(frame: CGRect(x: 0, y: 0, width: 960, height: 540))
+        video.rotationDegrees = rotationDegrees
+        video.isMirrored = (lens == .front)
+
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 960, height: 540),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Jync Continuity Camera Feed"
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = .black
+        window.contentView = video
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        popoutVideoView = video
+        popoutWindow = window
     }
 
     public func startCamera() {
@@ -336,6 +388,8 @@ public final class ContinuityCameraController: ObservableObject {
         multiplexer.send(channel: .control, type: ControlOpcode.cameraStop.rawValue)
         decoder.reset()
         sinkClient.disconnect()
+        previewView.clearFrame()
+        popoutVideoView?.clearFrame()
         isStreaming = false
         isPaused = false
         hasReceivedFrame = false
@@ -345,6 +399,8 @@ public final class ContinuityCameraController: ObservableObject {
     public func setLens(_ newLens: CameraLens) {
         lens = newLens
         if newLens == .front { torchEnabled = false }
+        previewView.isMirrored = (newLens == .front)
+        popoutVideoView?.isMirrored = (newLens == .front)
         sendCameraControl(CameraControlRequest(lens: newLens, torch: newLens == .front ? false : nil))
     }
 

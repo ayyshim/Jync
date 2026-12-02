@@ -197,6 +197,7 @@ public struct CameraStateEvent: Codable, Equatable, Sendable {
     public let width: Int
     public let height: Int
     public let fps: Int
+    public let rotationDegrees: Int?
 
     public init(
         active: Bool,
@@ -205,7 +206,8 @@ public struct CameraStateEvent: Codable, Equatable, Sendable {
         torch: Bool,
         width: Int,
         height: Int,
-        fps: Int
+        fps: Int,
+        rotationDegrees: Int? = nil
     ) {
         self.active = active
         self.paused = paused
@@ -214,6 +216,7 @@ public struct CameraStateEvent: Codable, Equatable, Sendable {
         self.width = width
         self.height = height
         self.fps = fps
+        self.rotationDegrees = rotationDegrees
     }
 }
 

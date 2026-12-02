@@ -5,33 +5,62 @@ import Metal
 import MetalKit
 import SwiftUI
 
-/// Zero-copy Metal view rendering BGRA `CVPixelBuffer` frames from `VideoToolboxDecoder`.
+private struct VideoRenderUniforms {
+    var scale: SIMD2<Float>
+    var quarterTurns: Int32 // 0, 1 (90 CW), 2 (180), 3 (270 CW)
+    var mirrored: Int32     // 0 or 1
+}
+
+/// Zero-copy Metal view rendering BGRA `CVPixelBuffer` frames from `VideoToolboxDecoder`
+/// with GPU-side rotation, mirroring, and responsive aspect-fit scaling on resize.
 public final class MetalVideoView: MTKView, MTKViewDelegate {
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+
+    struct Uniforms {
+        float2 scale;
+        int quarterTurns;
+        int mirrored;
+    };
 
     struct VertexOut {
         float4 position [[position]];
         float2 texCoord;
     };
 
-    vertex VertexOut jync_vertex(uint vid [[vertex_id]], constant float2 *scale [[buffer(0)]]) {
+    vertex VertexOut jync_vertex(uint vid [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
         const float2 positions[4] = {
             float2(-1.0, -1.0),
             float2( 1.0, -1.0),
             float2(-1.0,  1.0),
             float2( 1.0,  1.0)
         };
-        const float2 texCoords[4] = {
+        const float2 baseUV[4] = {
             float2(0.0, 1.0),
             float2(1.0, 1.0),
             float2(0.0, 0.0),
             float2(1.0, 0.0)
         };
+
+        float2 uv = baseUV[vid];
+        if (u.mirrored != 0) {
+            uv.x = 1.0 - uv.x;
+        }
+        // Rotate UV coordinates clockwise by quarterTurns * 90 deg so the image renders upright.
+        int turns = ((u.quarterTurns % 4) + 4) % 4;
+        float2 rotUV = uv;
+        if (turns == 1) {
+            rotUV = float2(uv.y, 1.0 - uv.x);
+        } else if (turns == 2) {
+            rotUV = float2(1.0 - uv.x, 1.0 - uv.y);
+        } else if (turns == 3) {
+            rotUV = float2(1.0 - uv.y, uv.x);
+        }
+
         VertexOut out;
-        out.position = float4(positions[vid] * scale[0], 0.0, 1.0);
-        out.texCoord = texCoords[vid];
+        out.position = float4(positions[vid] * u.scale, 0.0, 1.0);
+        out.texCoord = rotUV;
         return out;
     }
 
@@ -47,7 +76,35 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
 
     private let frameLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
-    public private(set) var videoAspectRatio: CGFloat = 9.0 / 20.0
+    private var rawFrameWidth: CGFloat = 1080
+    private var rawFrameHeight: CGFloat = 1920
+
+    public var rotationDegrees: Int = 0 {
+        didSet {
+            DispatchQueue.main.async { [weak self] in
+                self?.needsDisplay = true
+                self?.draw()
+            }
+        }
+    }
+
+    public var isMirrored: Bool = false {
+        didSet {
+            DispatchQueue.main.async { [weak self] in
+                self?.needsDisplay = true
+                self?.draw()
+            }
+        }
+    }
+
+    public var videoAspectRatio: CGFloat {
+        frameLock.lock()
+        let w = rawFrameWidth
+        let h = rawFrameHeight
+        frameLock.unlock()
+        let swapped = ((rotationDegrees % 180) + 180) % 180 != 0
+        return swapped ? (h / max(w, 1)) : (w / max(h, 1))
+    }
 
     public init(frame: CGRect = .zero) {
         let mtlDevice = MTLCreateSystemDefaultDevice()
@@ -64,10 +121,11 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
     private func setupMetal() {
         guard let device else { return }
         colorPixelFormat = .bgra8Unorm
-        clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1.0)
+        clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.09, alpha: 1.0)
         framebufferOnly = true
         enableSetNeedsDisplay = true
         isPaused = true
+        autoResizeDrawable = true
         delegate = self
 
         commandQueue = device.makeCommandQueue()
@@ -85,12 +143,12 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         }
     }
 
-    /// Thread-safe update of the current decoded frame.
     public func submit(frame: DecodedVideoFrame) {
         frameLock.lock()
         latestPixelBuffer = frame.pixelBuffer
-        if frame.height > 0 {
-            videoAspectRatio = CGFloat(frame.width) / CGFloat(frame.height)
+        if frame.width > 0 && frame.height > 0 {
+            rawFrameWidth = CGFloat(frame.width)
+            rawFrameHeight = CGFloat(frame.height)
         }
         frameLock.unlock()
 
@@ -101,14 +159,22 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
         }
     }
 
-    /// Converts a point in this view's coordinate space into normalized Android `[0..1, 0..1]` display coordinates,
-    /// accounting for aspect-fit letterboxing.
+    public func clearFrame() {
+        frameLock.lock()
+        latestPixelBuffer = nil
+        frameLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.needsDisplay = true
+            self.draw()
+        }
+    }
+
     public func normalizedVideoPoint(for viewPoint: CGPoint) -> CGPoint? {
         guard bounds.width > 0, bounds.height > 0 else { return nil }
         let contentRect = renderedVideoRect()
         guard contentRect.contains(viewPoint) else { return nil }
         let nx = (viewPoint.x - contentRect.minX) / contentRect.width
-        // Flip Y: AppKit origin is bottom-left; Android screen origin is top-left.
         let ny = 1.0 - ((viewPoint.y - contentRect.minY) / contentRect.height)
         return CGPoint(x: max(0, min(1, nx)), y: max(0, min(1, ny)))
     }
@@ -129,65 +195,77 @@ public final class MetalVideoView: MTKView, MTKViewDelegate {
 
     // MARK: - MTKViewDelegate
 
-    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        // Immediately re-render on window resize so the video stays responsive.
+        view.draw()
+    }
 
     public func draw(in view: MTKView) {
         frameLock.lock()
         let pixelBuffer = latestPixelBuffer
         frameLock.unlock()
 
-        guard let pixelBuffer,
-              let textureCache,
-              let commandQueue,
-              let pipelineState,
+        guard let commandQueue,
               let drawable = currentDrawable,
-              let passDesc = currentRenderPassDescriptor else {
-            return
-        }
-
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        var cvTexture: CVMetalTexture?
-        let status = CVMetalTextureCacheCreateTextureFromImage(
-            kCFAllocatorDefault,
-            textureCache,
-            pixelBuffer,
-            nil,
-            .bgra8Unorm,
-            width,
-            height,
-            0,
-            &cvTexture
-        )
-        guard status == kCVReturnSuccess,
-              let cvTexture,
-              let metalTexture = CVMetalTextureGetTexture(cvTexture),
+              let passDesc = currentRenderPassDescriptor,
               let cmdBuffer = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: passDesc) else {
             return
         }
 
-        let viewAspect = Float(drawableSize.width / max(drawableSize.height, 1))
-        let texAspect = Float(width) / Float(max(height, 1))
-        var scale = SIMD2<Float>(1.0, 1.0)
-        if viewAspect > texAspect {
-            scale.x = texAspect / viewAspect
-        } else {
-            scale.y = viewAspect / texAspect
+        if let pixelBuffer,
+           let textureCache,
+           let pipelineState {
+            let width = CVPixelBufferGetWidth(pixelBuffer)
+            let height = CVPixelBufferGetHeight(pixelBuffer)
+            var cvTexture: CVMetalTexture?
+            let status = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault,
+                textureCache,
+                pixelBuffer,
+                nil,
+                .bgra8Unorm,
+                width,
+                height,
+                0,
+                &cvTexture
+            )
+            if status == kCVReturnSuccess,
+               let cvTexture,
+               let metalTexture = CVMetalTextureGetTexture(cvTexture) {
+                let turns = ((rotationDegrees / 90) % 4 + 4) % 4
+                let swapped = (turns % 2) != 0
+                let effectiveW = Float(swapped ? height : width)
+                let effectiveH = Float(swapped ? width : height)
+
+                let viewAspect = Float(drawableSize.width / max(drawableSize.height, 1))
+                let texAspect = effectiveW / max(effectiveH, 1)
+                var scale = SIMD2<Float>(1.0, 1.0)
+                if viewAspect > texAspect {
+                    scale.x = texAspect / viewAspect
+                } else {
+                    scale.y = viewAspect / texAspect
+                }
+
+                var uniforms = VideoRenderUniforms(
+                    scale: scale,
+                    quarterTurns: Int32(turns),
+                    mirrored: isMirrored ? 1 : 0
+                )
+
+                encoder.setRenderPipelineState(pipelineState)
+                encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoRenderUniforms>.stride, index: 0)
+                encoder.setFragmentTexture(metalTexture, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
         }
 
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-        encoder.setFragmentTexture(metalTexture, index: 0)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
-
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
     }
 }
 
-/// SwiftUI bridge for embedding `MetalVideoView`.
 public struct MetalVideoSurface: NSViewRepresentable {
     public let videoView: MetalVideoView
 
@@ -199,5 +277,8 @@ public struct MetalVideoSurface: NSViewRepresentable {
         videoView
     }
 
-    public func updateNSView(_ nsView: MetalVideoView, context: Context) {}
+    public func updateNSView(_ nsView: MetalVideoView, context: Context) {
+        nsView.needsDisplay = true
+        nsView.draw()
+    }
 }

@@ -1,6 +1,13 @@
 package dev.jync.companion.camera
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -8,15 +15,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
-import android.util.Size
 import android.view.Surface
-import androidx.camera.core.Camera
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import dev.jync.companion.connection.MuxServer
 import dev.jync.companion.connection.WireFrame
@@ -25,43 +24,66 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 data class ContinuityCameraState(
     val active: Boolean = false,
     val paused: Boolean = false,
     val lens: String = "rear",
     val torch: Boolean = false,
-    val width: Int = 1920,
-    val height: Int = 1080,
-    val fps: Int = 30
+    val width: Int = 1280,
+    val height: Int = 720,
+    val fps: Int = 30,
+    val rotationDegrees: Int = 90
 )
 
 /**
- * Continuity Camera streamer using CameraX bound directly to a hardware `MediaCodec` H.264
- * input `Surface`, streaming low-latency Annex-B frames over `CH_CAMERA_VIDEO` (`0x03`)
- * to the macOS CoreMediaIO `CMIOExtension`.
+ * Dual-surface Camera2 + hardware `MediaCodec` H.264 Continuity Camera streamer.
+ *
+ * Streams zero-copy hardware frames to macOS (`CH_CAMERA_VIDEO` / `0x03`) while
+ * simultaneously rendering to an attachable Android viewfinder `Surface` so the
+ * user sees live what is being captured on the phone.
  */
 class ContinuityCameraStreamer(
     private val context: Context,
-    private val lifecycleOwner: LifecycleOwner
+    @Suppress("UNUSED_PARAMETER") lifecycleOwner: LifecycleOwner
 ) {
     companion object {
         private const val TAG = "JyncContinuityCam"
     }
 
-    private val mainExecutor = ContextCompat.getMainExecutor(context)
-    private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
 
-    private var cameraProvider: ProcessCameraProvider? = null
-    private var boundCamera: Camera? = null
-    private var codec: MediaCodec? = null
-    private var inputSurface: Surface? = null
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
     private var codecThread: HandlerThread? = null
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var codec: MediaCodec? = null
+    private var encoderSurface: Surface? = null
+
+    @Volatile
+    private var previewSurface: Surface? = null
+
+    @Volatile
+    private var lastCodecConfig: ByteArray? = null
 
     private val _state = MutableStateFlow(ContinuityCameraState())
     val state: StateFlow<ContinuityCameraState> = _state.asStateFlow()
+
+    /**
+     * Attaches the Android Camera tab's live viewfinder Surface. If already streaming,
+     * seamlessly reconfigures the Camera2 capture session to include both surfaces.
+     */
+    fun attachPreviewSurface(surface: Surface?) {
+        previewSurface = surface
+        val handler = cameraHandler ?: return
+        handler.post {
+            if (cameraDevice != null && encoderSurface != null) {
+                createCaptureSessionLocked()
+            }
+        }
+    }
 
     fun start(
         lens: String = _state.value.lens,
@@ -70,68 +92,45 @@ class ContinuityCameraStreamer(
         fps: Int = _state.value.fps,
         bitrate: Int = 4_000_000
     ) {
-        mainExecutor.execute {
-            stopInternal(emitState = false)
+        ensureCameraThread()
+        cameraHandler?.post {
+            stopLocked(emitState = false)
 
             val encWidth = width and 1.inv()
             val encHeight = height and 1.inv()
             val normalizedLens = if (lens == "front") "front" else "rear"
 
-            val providerFuture = ProcessCameraProvider.getInstance(context)
-            providerFuture.addListener({
-                try {
-                    val provider = providerFuture.get()
-                    cameraProvider = provider
+            val cameraId = findCameraId(normalizedLens)
+            if (cameraId == null) {
+                Log.e(TAG, "No camera found for lens=$normalizedLens")
+                stopLocked(emitState = true)
+                return@post
+            }
 
-                    val surface = startEncoder(encWidth, encHeight, fps, bitrate)
-                    val selector = if (normalizedLens == "front") {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
+            val chars = cameraManager.getCameraCharacteristics(cameraId)
+            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            // Front camera sensors are typically mounted 270°; map to clockwise rotation for macOS display.
+            val macRotation = ((sensorOrientation % 360) + 360) % 360
 
-                    val resolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                Size(encWidth, encHeight),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                            )
-                        )
-                        .build()
-
-                    val preview = Preview.Builder()
-                        .setResolutionSelector(resolutionSelector)
-                        .setTargetFrameRate(Range(fps, fps))
-                        .build()
-
-                    preview.setSurfaceProvider(cameraExecutor) { request ->
-                        request.provideSurface(surface, cameraExecutor) { }
-                    }
-
-                    provider.unbindAll()
-                    boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview)
-
-                    val torchAllowed = normalizedLens == "rear" && _state.value.torch
-                    if (torchAllowed) {
-                        boundCamera?.cameraControl?.enableTorch(true)
-                    }
-
-                    _state.value = ContinuityCameraState(
-                        active = true,
-                        paused = false,
-                        lens = normalizedLens,
-                        torch = torchAllowed,
-                        width = encWidth,
-                        height = encHeight,
-                        fps = fps
-                    )
-                    broadcastState()
-                    Log.i(TAG, "Continuity camera started ($normalizedLens ${encWidth}x${encHeight}@${fps})")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to start Continuity Camera: ${e.message}", e)
-                    stopInternal(emitState = true)
-                }
-            }, mainExecutor)
+            try {
+                startEncoderLocked(encWidth, encHeight, fps, bitrate)
+                val torchAllowed = normalizedLens == "rear" && _state.value.torch
+                _state.value = ContinuityCameraState(
+                    active = true,
+                    paused = false,
+                    lens = normalizedLens,
+                    torch = torchAllowed,
+                    width = encWidth,
+                    height = encHeight,
+                    fps = fps,
+                    rotationDegrees = macRotation
+                )
+                openCameraLocked(cameraId)
+                broadcastState()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start Camera2 continuity stream: ${e.message}", e)
+                stopLocked(emitState = true)
+            }
         }
     }
 
@@ -144,22 +143,22 @@ class ContinuityCameraStreamer(
         val newPaused = if (json.has("paused") && !json.isNull("paused")) json.getBoolean("paused") else current.paused
         val newTorch = if (json.has("torch") && !json.isNull("torch")) json.getBoolean("torch") else current.torch
 
-        val needsRebind = current.active && (
+        val needsReopen = current.active && (
             newLens != current.lens ||
                 newWidth != current.width ||
                 newHeight != current.height ||
                 newFps != current.fps
             )
 
-        if (needsRebind) {
+        if (needsReopen) {
             _state.value = current.copy(torch = if (newLens == "front") false else newTorch)
             start(lens = newLens, width = newWidth, height = newHeight, fps = newFps)
             return
         }
 
-        mainExecutor.execute {
+        ensureCameraThread()
+        cameraHandler?.post {
             val effectiveTorch = if (newLens == "rear") newTorch else false
-            boundCamera?.cameraControl?.enableTorch(effectiveTorch)
             _state.value = current.copy(
                 lens = newLens,
                 torch = effectiveTorch,
@@ -168,36 +167,107 @@ class ContinuityCameraStreamer(
                 height = newHeight,
                 fps = newFps
             )
+            applyRepeatingRequestLocked()
             broadcastState()
         }
     }
 
     fun stop() {
-        mainExecutor.execute {
-            stopInternal(emitState = true)
+        val handler = cameraHandler
+        if (handler != null) {
+            handler.post { stopLocked(emitState = true) }
+        } else {
+            stopLocked(emitState = true)
         }
     }
 
-    private fun stopInternal(emitState: Boolean) {
-        try { boundCamera?.cameraControl?.enableTorch(false) } catch (_: Exception) {}
-        boundCamera = null
-        try { cameraProvider?.unbindAll() } catch (_: Exception) {}
+    @SuppressLint("MissingPermission")
+    private fun openCameraLocked(cameraId: String) {
+        val handler = cameraHandler ?: return
+        cameraManager.openCamera(
+            cameraId,
+            object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    createCaptureSessionLocked()
+                }
 
-        try { codec?.stop() } catch (_: Exception) {}
-        try { codec?.release() } catch (_: Exception) {}
-        codec = null
+                override fun onDisconnected(camera: CameraDevice) {
+                    Log.w(TAG, "CameraDevice disconnected")
+                    stopLocked(emitState = true)
+                }
 
-        try { inputSurface?.release() } catch (_: Exception) {}
-        inputSurface = null
-
-        codecThread?.quitSafely()
-        codecThread = null
-
-        _state.value = _state.value.copy(active = false, paused = false, torch = false)
-        if (emitState) broadcastState()
+                override fun onError(camera: CameraDevice, error: Int) {
+                    Log.e(TAG, "CameraDevice error: $error")
+                    stopLocked(emitState = true)
+                }
+            },
+            handler
+        )
     }
 
-    private fun startEncoder(width: Int, height: Int, fps: Int, bitrate: Int): Surface {
+    @Suppress("DEPRECATION")
+    private fun createCaptureSessionLocked() {
+        val device = cameraDevice ?: return
+        val encSurface = encoderSurface ?: return
+        val handler = cameraHandler ?: return
+
+        try { captureSession?.close() } catch (_: Exception) {}
+        captureSession = null
+
+        val targets = mutableListOf(encSurface)
+        val uiSurface = previewSurface
+        if (uiSurface != null && uiSurface.isValid) {
+            targets.add(uiSurface)
+        }
+
+        try {
+            device.createCaptureSession(
+                targets,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        captureSession = session
+                        applyRepeatingRequestLocked()
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        Log.e(TAG, "CameraCaptureSession configuration failed")
+                    }
+                },
+                handler
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to create CameraCaptureSession: ${e.message}", e)
+        }
+    }
+
+    private fun applyRepeatingRequestLocked() {
+        val device = cameraDevice ?: return
+        val session = captureSession ?: return
+        val encSurface = encoderSurface ?: return
+        val s = _state.value
+
+        try {
+            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                addTarget(encSurface)
+                val uiSurface = previewSurface
+                if (uiSurface != null && uiSurface.isValid) {
+                    addTarget(uiSurface)
+                }
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(s.fps, s.fps))
+                set(
+                    CaptureRequest.FLASH_MODE,
+                    if (s.torch && s.lens == "rear") CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
+                )
+            }
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to apply repeating request: ${e.message}")
+        }
+    }
+
+    private fun startEncoderLocked(width: Int, height: Int, fps: Int, bitrate: Int) {
         val thread = HandlerThread("JyncCameraEncoder").apply { start() }
         codecThread = thread
         val handler = Handler(thread.looper)
@@ -218,8 +288,51 @@ class ContinuityCameraStreamer(
         encoder.start()
 
         codec = encoder
-        inputSurface = surface
-        return surface
+        encoderSurface = surface
+        lastCodecConfig = null
+    }
+
+    private fun stopLocked(emitState: Boolean) {
+        try { captureSession?.stopRepeating() } catch (_: Exception) {}
+        try { captureSession?.close() } catch (_: Exception) {}
+        captureSession = null
+
+        try { cameraDevice?.close() } catch (_: Exception) {}
+        cameraDevice = null
+
+        try { codec?.stop() } catch (_: Exception) {}
+        try { codec?.release() } catch (_: Exception) {}
+        codec = null
+
+        try { encoderSurface?.release() } catch (_: Exception) {}
+        encoderSurface = null
+
+        codecThread?.quitSafely()
+        codecThread = null
+        lastCodecConfig = null
+
+        _state.value = _state.value.copy(active = false, paused = false, torch = false)
+        if (emitState) broadcastState()
+    }
+
+    private fun ensureCameraThread() {
+        if (cameraThread?.isAlive == true) return
+        val t = HandlerThread("JyncCamera2Thread").apply { start() }
+        cameraThread = t
+        cameraHandler = Handler(t.looper)
+    }
+
+    private fun findCameraId(lens: String): String? {
+        val desiredFacing = if (lens == "front") {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+        return cameraManager.cameraIdList.firstOrNull { id ->
+            val facing = cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.LENS_FACING)
+            facing == desiredFacing
+        } ?: cameraManager.cameraIdList.firstOrNull()
     }
 
     private fun broadcastState() {
@@ -232,6 +345,7 @@ class ContinuityCameraStreamer(
             put("width", s.width)
             put("height", s.height)
             put("fps", s.fps)
+            put("rotationDegrees", s.rotationDegrees)
         }
         MuxServer.sendJson(WireProtocol.Channel.CONTROL, WireProtocol.ControlOpcode.CAMERA_STATE, json)
     }
@@ -257,6 +371,7 @@ class ContinuityCameraStreamer(
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
 
                         if (isConfig) {
+                            lastCodecConfig = bytes
                             MuxServer.send(
                                 WireProtocol.Channel.CAMERA_VIDEO,
                                 WireProtocol.VideoOpcode.CONFIG_H264,
