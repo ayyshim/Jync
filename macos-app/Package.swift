@@ -9,7 +9,8 @@ let package = Package(
     products: [
         .library(name: "Multiplexer", targets: ["Multiplexer"]),
         .library(name: "ADBManager", targets: ["ADBManager"]),
-        .library(name: "StreamDecoder", targets: ["StreamDecoder"])
+        .library(name: "StreamDecoder", targets: ["StreamDecoder"]),
+        .library(name: "WindowManager", targets: ["WindowManager"])
     ],
     targets: [
         .target(
@@ -25,6 +26,11 @@ let package = Package(
             name: "StreamDecoder",
             dependencies: ["Multiplexer"],
             path: "StreamDecoder"
+        ),
+        .target(
+            name: "WindowManager",
+            dependencies: ["Multiplexer", "StreamDecoder"],
+            path: "WindowManager"
         )
     ]
 )
