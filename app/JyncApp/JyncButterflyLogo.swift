@@ -1,28 +1,20 @@
 import SwiftUI
+import AppKit
 
-/// Native SwiftUI vector rendering of the Jync Butterfly mascot (`assets/jync-butterfly.svg`).
+/// Ultra-minimal geometric Jync Butterfly mark (`assets/jync-butterfly.svg`).
 struct JyncButterflyLogo: View {
     var size: CGFloat = 32
     var showTile: Bool = true
+    var monochrome: Bool = false
 
     var body: some View {
         ZStack {
             if showTile {
                 RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.06, green: 0.09, blue: 0.16),
-                                Color(red: 0.09, green: 0.12, blue: 0.22),
-                                Color(red: 0.04, green: 0.05, blue: 0.10)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                    .fill(Color(red: 0.043, green: 0.055, blue: 0.090))
                     .overlay(
                         RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                            .stroke(Color.white.opacity(0.12), lineWidth: max(0.8, size * 0.02))
+                            .stroke(Color.white.opacity(0.08), lineWidth: max(0.75, size * 0.015))
                     )
             }
 
@@ -31,85 +23,71 @@ struct JyncButterflyLogo: View {
                 let sy = sz.height / 512.0
                 ctx.scaleBy(x: sx, y: sy)
 
-                let leftGrad = GraphicsContext.Shading.linearGradient(
-                    Gradient(colors: [
-                        Color(red: 0.506, green: 0.549, blue: 0.973),
-                        Color(red: 0.388, green: 0.400, blue: 0.945),
-                        Color(red: 0.263, green: 0.220, blue: 0.792)
-                    ]),
-                    startPoint: CGPoint(x: 88, y: 112),
-                    endPoint: CGPoint(x: 256, y: 396)
-                )
+                let leftUpper: GraphicsContext.Shading = monochrome
+                    ? .color(.primary)
+                    : .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.647, green: 0.706, blue: 0.988),
+                            Color(red: 0.388, green: 0.400, blue: 0.945)
+                        ]),
+                        startPoint: CGPoint(x: 112, y: 128),
+                        endPoint: CGPoint(x: 246, y: 384)
+                    )
 
-                let rightGrad = GraphicsContext.Shading.linearGradient(
-                    Gradient(colors: [
-                        Color(red: 0.220, green: 0.741, blue: 0.973),
-                        Color(red: 0.024, green: 0.714, blue: 0.831),
-                        Color(red: 0.063, green: 0.725, blue: 0.506)
-                    ]),
-                    startPoint: CGPoint(x: 424, y: 112),
-                    endPoint: CGPoint(x: 256, y: 396)
-                )
+                let rightUpper: GraphicsContext.Shading = monochrome
+                    ? .color(.primary)
+                    : .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.404, green: 0.910, blue: 0.976),
+                            Color(red: 0.024, green: 0.714, blue: 0.831)
+                        ]),
+                        startPoint: CGPoint(x: 400, y: 128),
+                        endPoint: CGPoint(x: 266, y: 384)
+                    )
 
-                // Left upper wing
                 var lu = Path()
-                lu.move(to: CGPoint(x: 244, y: 248))
-                lu.addCurve(to: CGPoint(x: 104, y: 124), control1: CGPoint(x: 218, y: 176), control2: CGPoint(x: 156, y: 112))
-                lu.addCurve(to: CGPoint(x: 94, y: 234), control1: CGPoint(x: 70, y: 132), control2: CGPoint(x: 68, y: 188))
-                lu.addCurve(to: CGPoint(x: 244, y: 264), control1: CGPoint(x: 118, y: 276), control2: CGPoint(x: 176, y: 284))
+                lu.move(to: CGPoint(x: 244, y: 244))
+                lu.addCurve(to: CGPoint(x: 114, y: 136), control1: CGPoint(x: 216, y: 168), control2: CGPoint(x: 158, y: 124))
+                lu.addCurve(to: CGPoint(x: 118, y: 238), control1: CGPoint(x: 86, y: 144), control2: CGPoint(x: 88, y: 198))
+                lu.addCurve(to: CGPoint(x: 244, y: 260), control1: CGPoint(x: 142, y: 270), control2: CGPoint(x: 192, y: 274))
                 lu.closeSubpath()
-                ctx.fill(lu, with: leftGrad)
+                ctx.fill(lu, with: leftUpper)
 
-                // Left lower wing
                 var ll = Path()
-                ll.move(to: CGPoint(x: 244, y: 272))
-                ll.addCurve(to: CGPoint(x: 114, y: 344), control1: CGPoint(x: 192, y: 276), control2: CGPoint(x: 124, y: 294))
-                ll.addCurve(to: CGPoint(x: 184, y: 382), control1: CGPoint(x: 106, y: 382), control2: CGPoint(x: 146, y: 402))
-                ll.addCurve(to: CGPoint(x: 246, y: 286), control1: CGPoint(x: 214, y: 366), control2: CGPoint(x: 236, y: 322))
+                ll.move(to: CGPoint(x: 244, y: 274))
+                ll.addCurve(to: CGPoint(x: 138, y: 338), control1: CGPoint(x: 198, y: 278), control2: CGPoint(x: 144, y: 294))
+                ll.addCurve(to: CGPoint(x: 192, y: 366), control1: CGPoint(x: 134, y: 368), control2: CGPoint(x: 164, y: 382))
+                ll.addCurve(to: CGPoint(x: 244, y: 282), control1: CGPoint(x: 218, y: 352), control2: CGPoint(x: 236, y: 316))
                 ll.closeSubpath()
-                ctx.fill(ll, with: leftGrad)
+                ctx.opacity = 0.72
+                ctx.fill(ll, with: leftUpper)
+                ctx.opacity = 1.0
 
-                // Right upper wing
                 var ru = Path()
-                ru.move(to: CGPoint(x: 268, y: 248))
-                ru.addCurve(to: CGPoint(x: 408, y: 124), control1: CGPoint(x: 294, y: 176), control2: CGPoint(x: 356, y: 112))
-                ru.addCurve(to: CGPoint(x: 418, y: 234), control1: CGPoint(x: 442, y: 132), control2: CGPoint(x: 444, y: 188))
-                ru.addCurve(to: CGPoint(x: 268, y: 264), control1: CGPoint(x: 394, y: 276), control2: CGPoint(x: 336, y: 284))
+                ru.move(to: CGPoint(x: 268, y: 244))
+                ru.addCurve(to: CGPoint(x: 398, y: 136), control1: CGPoint(x: 296, y: 168), control2: CGPoint(x: 354, y: 124))
+                ru.addCurve(to: CGPoint(x: 394, y: 238), control1: CGPoint(x: 426, y: 144), control2: CGPoint(x: 424, y: 198))
+                ru.addCurve(to: CGPoint(x: 268, y: 260), control1: CGPoint(x: 370, y: 270), control2: CGPoint(x: 320, y: 274))
                 ru.closeSubpath()
-                ctx.fill(ru, with: rightGrad)
+                ctx.fill(ru, with: rightUpper)
 
-                // Right lower wing
                 var rl = Path()
-                rl.move(to: CGPoint(x: 268, y: 272))
-                rl.addCurve(to: CGPoint(x: 398, y: 344), control1: CGPoint(x: 320, y: 276), control2: CGPoint(x: 388, y: 294))
-                rl.addCurve(to: CGPoint(x: 328, y: 382), control1: CGPoint(x: 406, y: 382), control2: CGPoint(x: 366, y: 402))
-                rl.addCurve(to: CGPoint(x: 266, y: 286), control1: CGPoint(x: 298, y: 366), control2: CGPoint(x: 276, y: 322))
+                rl.move(to: CGPoint(x: 268, y: 274))
+                rl.addCurve(to: CGPoint(x: 374, y: 338), control1: CGPoint(x: 314, y: 278), control2: CGPoint(x: 368, y: 294))
+                rl.addCurve(to: CGPoint(x: 320, y: 366), control1: CGPoint(x: 378, y: 368), control2: CGPoint(x: 348, y: 382))
+                rl.addCurve(to: CGPoint(x: 268, y: 282), control1: CGPoint(x: 294, y: 352), control2: CGPoint(x: 276, y: 316))
                 rl.closeSubpath()
-                ctx.fill(rl, with: rightGrad)
-
-                // Wing accents
-                ctx.fill(Path(ellipseIn: CGRect(x: 130, y: 174, width: 44, height: 44)), with: .color(.white.opacity(0.22)))
-                ctx.fill(Path(ellipseIn: CGRect(x: 338, y: 174, width: 44, height: 44)), with: .color(.white.opacity(0.22)))
-
-                // Antennae
-                var antL = Path()
-                antL.move(to: CGPoint(x: 248, y: 184))
-                antL.addCurve(to: CGPoint(x: 198, y: 130), control1: CGPoint(x: 236, y: 152), control2: CGPoint(x: 218, y: 134))
-                ctx.stroke(antL, with: .color(.white.opacity(0.85)), style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                ctx.fill(Path(ellipseIn: CGRect(x: 187, y: 121, width: 16, height: 16)), with: .color(Color(red: 0.506, green: 0.549, blue: 0.973)))
-
-                var antR = Path()
-                antR.move(to: CGPoint(x: 264, y: 184))
-                antR.addCurve(to: CGPoint(x: 314, y: 130), control1: CGPoint(x: 276, y: 152), control2: CGPoint(x: 294, y: 134))
-                ctx.stroke(antR, with: .color(.white.opacity(0.85)), style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                ctx.fill(Path(ellipseIn: CGRect(x: 309, y: 121, width: 16, height: 16)), with: .color(Color(red: 0.220, green: 0.741, blue: 0.973)))
-
-                // Body
-                let body = Path(roundedRect: CGRect(x: 242, y: 176, width: 28, height: 194), cornerRadius: 14)
-                ctx.fill(body, with: .color(.white.opacity(0.94)))
-                ctx.fill(Path(ellipseIn: CGRect(x: 240, y: 170, width: 32, height: 32)), with: .color(.white))
+                ctx.opacity = 0.72
+                ctx.fill(rl, with: rightUpper)
             }
         }
         .frame(width: size, height: size)
+    }
+
+    @MainActor
+    static func renderAppIconImage(size: CGFloat = 256) -> NSImage? {
+        let renderer = ImageRenderer(content: JyncButterflyLogo(size: size, showTile: true))
+        renderer.scale = 2.0
+        return renderer.nsImage
     }
 }
