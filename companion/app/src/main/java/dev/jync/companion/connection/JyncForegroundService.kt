@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import dev.jync.companion.camera.ContinuityCameraState
 import dev.jync.companion.camera.ContinuityCameraStreamer
+import dev.jync.companion.deck.DeckStore
 import dev.jync.companion.input.JyncAccessibilityService
 import dev.jync.companion.notifications.JyncNotificationListenerService
 import dev.jync.companion.streaming.AppCatalogProvider
@@ -113,6 +114,7 @@ class JyncForegroundService : LifecycleService() {
             _screenStreaming.value = false
             releaseScreenWakeLock()
             cameraStreamer.stop()
+            DeckStore.markAllDisconnected()
         }
 
         MuxServer.registerHandler(WireProtocol.Channel.CONTROL) { frame ->
@@ -272,6 +274,9 @@ class JyncForegroundService : LifecycleService() {
             }
             WireProtocol.ControlOpcode.CAMERA_CONTROL -> {
                 cameraStreamer.applyControl(json)
+            }
+            WireProtocol.ControlOpcode.DECK_STATE -> {
+                DeckStore.updateFromJson(json)
             }
         }
     }
