@@ -40,6 +40,8 @@ object WireProtocol {
         const val CAMERA_CONTROL: Byte = 0x22
         const val CAMERA_STATE: Byte = 0x23
         const val CLIPBOARD_SYNC: Byte = 0x30
+        const val DECK_STATE: Byte = 0x40
+        const val DECK_ACTION: Byte = 0x41
     }
 
     object VideoOpcode {

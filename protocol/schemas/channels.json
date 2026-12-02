@@ -30,7 +30,9 @@
       "cameraStop": 33,
       "cameraControl": 34,
       "cameraState": 35,
-      "clipboardSync": 48
+      "clipboardSync": 48,
+      "deckState": 64,
+      "deckAction": 65
     },
     "video": {
       "configH264": 1,

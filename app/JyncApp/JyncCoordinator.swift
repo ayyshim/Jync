@@ -10,15 +10,17 @@ import CameraExtension
 import RemoteInputInjector
 
 /// Central macOS application coordinator wiring the multiplexed ADB transport
-/// to screen windows, notifications, Continuity Camera, and remote trackpad input.
+/// to screen windows, Mac Deck, notifications, Continuity Camera, and remote trackpad input.
 @MainActor
 public final class JyncCoordinator: ObservableObject {
     public let multiplexer: ChannelMultiplexer
+    public let adbInstaller: ADBInstaller
     public let adb: ADBConnectionManager
     public let windows: AndroidWindowManager
     public let notifications: NotificationBridge
     public let camera: ContinuityCameraController
     public let remoteInput: RemoteInputInjector
+    public let deck: MacDeckManager
 
     @Published public private(set) var peerDeviceName: String = "No Android Connected"
     @Published public private(set) var peerOSVersion: String = ""
@@ -28,18 +30,20 @@ public final class JyncCoordinator: ObservableObject {
 
     public init() {
         let mux = ChannelMultiplexer()
+        let runner = ADBRunner()
         self.multiplexer = mux
+        self.adbInstaller = ADBInstaller(runner: runner)
         self.adb = ADBConnectionManager(multiplexer: mux)
         self.windows = AndroidWindowManager(multiplexer: mux)
         self.notifications = NotificationBridge(multiplexer: mux)
         self.camera = ContinuityCameraController(multiplexer: mux)
         self.remoteInput = RemoteInputInjector(multiplexer: mux)
+        self.deck = MacDeckManager(multiplexer: mux)
 
         notifications.onOpenApp = { [weak self] packageName in
             self?.windows.openApp(packageName: packageName)
         }
 
-        // Bypass Android 10-15 background activity launch limits via ADB shell when opening apps.
         windows.onLaunchPackageViaADB = { [weak self] packageName in
             guard let self, let serial = self.adb.activeDevice?.serial else { return }
             let runner = self.adb.runner
@@ -48,7 +52,6 @@ public final class JyncCoordinator: ObservableObject {
             }
         }
 
-        // Close the corresponding Android app when its macOS window is closed.
         windows.onClosePackageViaADB = { [weak self] packageName in
             guard let self, let serial = self.adb.activeDevice?.serial else { return }
             let runner = self.adb.runner
@@ -57,19 +60,19 @@ public final class JyncCoordinator: ObservableObject {
             }
         }
 
-        // Route CH_CONTROL frames to the appropriate subsystem.
         mux.register(channel: .control) { [weak self] frame in
             Task { @MainActor [weak self] in
                 self?.handleControlFrame(frame)
             }
         }
 
-        // Forward nested ObservableObject updates so SwiftUI views stay live.
+        adbInstaller.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         adb.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         windows.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         notifications.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         camera.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         remoteInput.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        deck.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
 
         adb.$muxState
             .removeDuplicates()
@@ -78,12 +81,22 @@ public final class JyncCoordinator: ObservableObject {
                 if state == .connected {
                     self.sendHello()
                     self.windows.requestAppCatalog()
+                    self.deck.syncDeckStateToAndroid()
                 }
             }
             .store(in: &cancellables)
 
-        adb.startDiscovery()
+        if adbInstaller.isInstalled {
+            adb.startDiscovery()
+        }
         notifications.requestAuthorization()
+    }
+
+    public func installADBAndStart() async {
+        let installed = await adbInstaller.installAndConfigure()
+        if installed {
+            adb.startDiscovery()
+        }
     }
 
     private func sendHello() {
@@ -115,6 +128,8 @@ public final class JyncCoordinator: ObservableObject {
             windows.handleControlFrame(frame)
         case .cameraState:
             camera.handleControlFrame(frame)
+        case .deckAction:
+            deck.handleControlFrame(frame)
         case .clipboardSync:
             if let msg = multiplexer.decodeJSON(ClipboardSyncMessage.self, from: frame) {
                 NSPasteboard.general.clearContents()

@@ -37,6 +37,7 @@ public struct ADBRunner: Sendable {
         }
         let home = fm.homeDirectoryForCurrentUser.path
         candidates.append(contentsOf: [
+            "\(home)/Library/Application Support/Jync/platform-tools/adb",
             "\(home)/Library/Android/sdk/platform-tools/adb",
             "/opt/homebrew/bin/adb",
             "/usr/local/bin/adb",

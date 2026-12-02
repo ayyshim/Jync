@@ -17,6 +17,8 @@ public enum ControlOpcode: UInt8, Sendable {
     case cameraControl = 0x22
     case cameraState = 0x23
     case clipboardSync = 0x30
+    case deckState = 0x40
+    case deckAction = 0x41
 }
 
 public enum VideoOpcode: UInt8, Sendable {
@@ -226,6 +228,64 @@ public struct ClipboardSyncMessage: Codable, Equatable, Sendable {
 
     public init(text: String) {
         self.text = text
+    }
+}
+
+// MARK: - Mac Deck Messages (JSON)
+
+public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: String { bundleId }
+    public let bundleId: String
+    public let name: String
+    public let isRunning: Bool
+    public let isMinimized: Bool
+    public let isFullscreen: Bool
+    public let isFrontmost: Bool
+    public let iconPngBase64: String?
+
+    public init(
+        bundleId: String,
+        name: String,
+        isRunning: Bool,
+        isMinimized: Bool = false,
+        isFullscreen: Bool = false,
+        isFrontmost: Bool = false,
+        iconPngBase64: String? = nil
+    ) {
+        self.bundleId = bundleId
+        self.name = name
+        self.isRunning = isRunning
+        self.isMinimized = isMinimized
+        self.isFullscreen = isFullscreen
+        self.isFrontmost = isFrontmost
+        self.iconPngBase64 = iconPngBase64
+    }
+}
+
+public struct DeckStateMessage: Codable, Equatable, Sendable {
+    public let apps: [DeckAppItem]
+
+    public init(apps: [DeckAppItem]) {
+        self.apps = apps
+    }
+}
+
+public enum DeckActionKind: String, Codable, Equatable, Sendable {
+    case launch
+    case focus
+    case minimize
+    case maximize
+    case toggleFullscreen
+    case quit
+}
+
+public struct DeckActionRequest: Codable, Equatable, Sendable {
+    public let bundleId: String
+    public let action: DeckActionKind
+
+    public init(bundleId: String, action: DeckActionKind) {
+        self.bundleId = bundleId
+        self.action = action
     }
 }
 
