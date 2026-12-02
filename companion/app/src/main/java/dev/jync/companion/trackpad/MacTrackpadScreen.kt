@@ -321,7 +321,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxSize()
                 )
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showPortraitDeckOverlay,
                     enter = fadeIn() + scaleIn(initialScale = 0.94f),
                     exit = fadeOut() + scaleOut(targetScale = 0.94f),
