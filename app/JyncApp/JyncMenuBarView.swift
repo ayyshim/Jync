@@ -14,8 +14,10 @@ struct JyncMenuBarView: View {
     var body: some View {
         MenuBarContentView(
             coordinator: coordinator,
+            adbInstaller: coordinator.adbInstaller,
             adb: coordinator.adb,
             windows: coordinator.windows,
+            deck: coordinator.deck,
             notifications: coordinator.notifications,
             camera: coordinator.camera,
             remoteInput: coordinator.remoteInput,
@@ -26,58 +28,72 @@ struct JyncMenuBarView: View {
 
 private struct MenuBarContentView: View {
     @ObservedObject var coordinator: JyncCoordinator
+    @ObservedObject var adbInstaller: ADBInstaller
     @ObservedObject var adb: ADBConnectionManager
     @ObservedObject var windows: AndroidWindowManager
+    @ObservedObject var deck: MacDeckManager
     @ObservedObject var notifications: NotificationBridge
     @ObservedObject var camera: ContinuityCameraController
     @ObservedObject var remoteInput: RemoteInputInjector
     let openDashboard: () -> Void
 
+    private let accentCyan = Color(red: 0.22, green: 0.74, blue: 0.97)
+
+    private var isUnlocked: Bool {
+        adbInstaller.isInstalled && adb.muxState == .connected
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 9, height: 9)
+                JyncButterflyLogo(size: 32, showTile: true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(adb.activeDevice?.displayName ?? coordinator.peerDeviceName)
-                        .font(.headline)
-                    Text(statusSubtitle)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    Text(adbInstaller.isInstalled ? (adb.activeDevice?.displayName ?? coordinator.peerDeviceName) : "ADB Not Installed")
+                        .font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Circle().fill(statusColor).frame(width: 7, height: 7)
+                        Text(statusSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
                 }
                 Spacer()
-                if let rtt = coordinator.rttMs, adb.muxState == .connected {
+                if let rtt = coordinator.rttMs, isUnlocked {
                     Text("\(rtt) ms")
-                        .font(.caption.monospacedDigit())
-                        .padding(.horizontal, 6)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.16))
+                        .background(Color.green.opacity(0.15))
                         .clipShape(Capsule())
                 }
             }
 
             Divider()
 
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 Button {
                     windows.toggleLauncher()
                 } label: {
-                    Label("Android App Launcher", systemImage: "square.grid.2x2")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        Label("Android App Launcher", systemImage: "square.grid.2x2")
+                        Spacer()
+                        Text("⌘⇧J").font(.caption.monospaced()).opacity(0.7)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(adb.muxState != .connected)
+                .tint(accentCyan)
+                .disabled(!isUnlocked)
 
                 HStack(spacing: 8) {
                     Button {
                         windows.openFullPhoneMirror()
                     } label: {
-                        Label("Mirror Phone", systemImage: "iphone")
+                        Label("Mirror", systemImage: "iphone")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(adb.muxState != .connected)
+                    .disabled(!isUnlocked)
 
                     Button {
                         openDashboard()
@@ -93,33 +109,42 @@ private struct MenuBarContentView: View {
             Divider()
 
             VStack(spacing: 8) {
+                HStack {
+                    Label("Mac Deck Apps", systemImage: "rectangle.grid.3x2.fill")
+                    Spacer()
+                    Text("\(deck.allowedBundleIDs.count) pinned")
+                        .foregroundColor(.secondary)
+                }
+
                 Toggle("Two-Way Notifications", isOn: $notifications.isEnabled)
-                Toggle("Wireless Trackpad & Keys", isOn: $remoteInput.isEnabled)
+                    .disabled(!isUnlocked)
+                Toggle("Wireless Mac Trackpad", isOn: $remoteInput.isEnabled)
+                    .disabled(!isUnlocked)
 
                 HStack {
-                    Label("Continuity Camera", systemImage: "video")
+                    Label("Continuity Camera", systemImage: "video.fill")
                     Spacer()
                     Button(camera.isStreaming ? "Stop" : "Start") {
-                        if camera.isStreaming {
-                            camera.stopCamera()
-                        } else {
-                            camera.startCamera()
-                        }
+                        if camera.isStreaming { camera.stopCamera() }
+                        else { camera.startCamera() }
                     }
                     .controlSize(.small)
-                    .disabled(adb.muxState != .connected && !camera.isStreaming)
+                    .buttonStyle(.bordered)
+                    .tint(camera.isStreaming ? .red : accentCyan)
+                    .disabled(!isUnlocked && !camera.isStreaming)
                 }
             }
-            .font(.subheadline)
+            .font(.system(size: 12))
 
             Divider()
 
             HStack {
-                Button("Refresh Devices") {
+                Button("Refresh") {
                     Task { await adb.refreshDevices(autoConnect: true) }
                 }
                 .buttonStyle(.link)
                 .font(.caption)
+                .disabled(!adbInstaller.isInstalled)
 
                 Spacer()
 
@@ -135,20 +160,22 @@ private struct MenuBarContentView: View {
     }
 
     private var statusColor: Color {
+        if !adbInstaller.isInstalled { return .orange }
         switch adb.muxState {
         case .connected: return .green
         case .connecting: return .orange
-        case .disconnected: return .gray
+        case .disconnected: return .secondary
         case .failed: return .red
         }
     }
 
     private var statusSubtitle: String {
+        if !adbInstaller.isInstalled { return "Open Control Center to install ADB" }
         switch adb.muxState {
-        case .connected: return "Multiplexed ADB tunnel active"
-        case .connecting: return "Connecting to 127.0.0.1:\(adb.localMuxPort)…"
-        case .disconnected: return "Ready to pair or connect"
-        case .failed(let msg): return msg
+        case .connected: return "Connected"
+        case .connecting: return "Connecting…"
+        case .disconnected: return "Disconnected · Features locked"
+        case .failed: return "Reconnecting…"
         }
     }
 }

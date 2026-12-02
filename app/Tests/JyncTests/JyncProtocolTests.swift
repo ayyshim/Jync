@@ -113,4 +113,33 @@ final class JyncProtocolTests: XCTestCase {
         XCTAssertFalse(flags.contains(.maskShift))
         XCTAssertFalse(flags.contains(.maskControl))
     }
+
+    func testMacGestureAndDeckProtocolCodecs() throws {
+        XCTAssertEqual(MacGestureKind(rawValue: 0x01), .missionControl)
+        XCTAssertEqual(MacGestureKind(rawValue: 0x0A), .navForward)
+        XCTAssertEqual(InputOpcode.macGesture.rawValue, 0x15)
+
+        let item = DeckAppItem(
+            bundleId: "com.apple.Safari",
+            name: "Safari",
+            isRunning: true,
+            isMinimized: false,
+            isFullscreen: true,
+            isFrontmost: true,
+            iconPngBase64: nil
+        )
+        let state = DeckStateMessage(apps: [item])
+        let encodedState = try JSONEncoder().encode(state)
+        let decodedState = try JSONDecoder().decode(DeckStateMessage.self, from: encodedState)
+        XCTAssertEqual(decodedState.apps.count, 1)
+        XCTAssertEqual(decodedState.apps[0].bundleId, "com.apple.Safari")
+        XCTAssertTrue(decodedState.apps[0].isFullscreen)
+
+        let action = DeckActionRequest(bundleId: "com.apple.Safari", action: .toggleFullscreen)
+        let encodedAction = try JSONEncoder().encode(action)
+        let decodedAction = try JSONDecoder().decode(DeckActionRequest.self, from: encodedAction)
+        XCTAssertEqual(decodedAction.action, .toggleFullscreen)
+        XCTAssertEqual(ControlOpcode.deckState.rawValue, 0x40)
+        XCTAssertEqual(ControlOpcode.deckAction.rawValue, 0x41)
+    }
 }

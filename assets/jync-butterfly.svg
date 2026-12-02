@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
     <linearGradient id="wingL" x1="112" y1="128" x2="246" y2="384" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#A5B4FC"/>
+      <stop offset="0%" stop-color="#E879F9"/>
       <stop offset="100%" stop-color="#6366F1"/>
     </linearGradient>
     <linearGradient id="wingR" x1="400" y1="128" x2="266" y2="384" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#67E8F9"/>
-      <stop offset="100%" stop-color="#06B6D4"/>
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#10B981"/>
     </linearGradient>
   </defs>
 

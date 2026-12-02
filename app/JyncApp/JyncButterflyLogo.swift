@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Ultra-minimal geometric Jync Butterfly mark (`assets/jync-butterfly.svg`).
+/// Left wing: Plum/Indigo (macOS); Right wing: Cyan/Emerald (Android).
 struct JyncButterflyLogo: View {
     var size: CGFloat = 32
     var showTile: Bool = true
@@ -11,10 +12,10 @@ struct JyncButterflyLogo: View {
         ZStack {
             if showTile {
                 RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                    .fill(Color(red: 0.043, green: 0.055, blue: 0.090))
+                    .fill(Color(red: 0.078, green: 0.067, blue: 0.149))
                     .overlay(
                         RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                            .stroke(Color.white.opacity(0.08), lineWidth: max(0.75, size * 0.015))
+                            .stroke(Color.white.opacity(0.18), lineWidth: max(0.75, size * 0.015))
                     )
             }
 
@@ -23,23 +24,23 @@ struct JyncButterflyLogo: View {
                 let sy = sz.height / 512.0
                 ctx.scaleBy(x: sx, y: sy)
 
-                let leftUpper: GraphicsContext.Shading = monochrome
+                let leftWing: GraphicsContext.Shading = monochrome
                     ? .color(.primary)
                     : .linearGradient(
                         Gradient(colors: [
-                            Color(red: 0.647, green: 0.706, blue: 0.988),
-                            Color(red: 0.388, green: 0.400, blue: 0.945)
+                            Color(red: 0.910, green: 0.475, blue: 0.976), // #E879F9
+                            Color(red: 0.388, green: 0.400, blue: 0.945)  // #6366F1
                         ]),
                         startPoint: CGPoint(x: 112, y: 128),
                         endPoint: CGPoint(x: 246, y: 384)
                     )
 
-                let rightUpper: GraphicsContext.Shading = monochrome
+                let rightWing: GraphicsContext.Shading = monochrome
                     ? .color(.primary)
                     : .linearGradient(
                         Gradient(colors: [
-                            Color(red: 0.404, green: 0.910, blue: 0.976),
-                            Color(red: 0.024, green: 0.714, blue: 0.831)
+                            Color(red: 0.220, green: 0.741, blue: 0.973), // #38BDF8
+                            Color(red: 0.063, green: 0.725, blue: 0.506)  // #10B981
                         ]),
                         startPoint: CGPoint(x: 400, y: 128),
                         endPoint: CGPoint(x: 266, y: 384)
@@ -51,7 +52,7 @@ struct JyncButterflyLogo: View {
                 lu.addCurve(to: CGPoint(x: 118, y: 238), control1: CGPoint(x: 86, y: 144), control2: CGPoint(x: 88, y: 198))
                 lu.addCurve(to: CGPoint(x: 244, y: 260), control1: CGPoint(x: 142, y: 270), control2: CGPoint(x: 192, y: 274))
                 lu.closeSubpath()
-                ctx.fill(lu, with: leftUpper)
+                ctx.fill(lu, with: leftWing)
 
                 var ll = Path()
                 ll.move(to: CGPoint(x: 244, y: 274))
@@ -60,7 +61,7 @@ struct JyncButterflyLogo: View {
                 ll.addCurve(to: CGPoint(x: 244, y: 282), control1: CGPoint(x: 218, y: 352), control2: CGPoint(x: 236, y: 316))
                 ll.closeSubpath()
                 ctx.opacity = 0.72
-                ctx.fill(ll, with: leftUpper)
+                ctx.fill(ll, with: leftWing)
                 ctx.opacity = 1.0
 
                 var ru = Path()
@@ -69,7 +70,7 @@ struct JyncButterflyLogo: View {
                 ru.addCurve(to: CGPoint(x: 394, y: 238), control1: CGPoint(x: 426, y: 144), control2: CGPoint(x: 424, y: 198))
                 ru.addCurve(to: CGPoint(x: 268, y: 260), control1: CGPoint(x: 370, y: 270), control2: CGPoint(x: 320, y: 274))
                 ru.closeSubpath()
-                ctx.fill(ru, with: rightUpper)
+                ctx.fill(ru, with: rightWing)
 
                 var rl = Path()
                 rl.move(to: CGPoint(x: 268, y: 274))
@@ -78,7 +79,7 @@ struct JyncButterflyLogo: View {
                 rl.addCurve(to: CGPoint(x: 268, y: 282), control1: CGPoint(x: 294, y: 352), control2: CGPoint(x: 276, y: 316))
                 rl.closeSubpath()
                 ctx.opacity = 0.72
-                ctx.fill(rl, with: rightUpper)
+                ctx.fill(rl, with: rightWing)
             }
         }
         .frame(width: size, height: size)

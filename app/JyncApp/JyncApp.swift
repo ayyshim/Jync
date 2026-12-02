@@ -2,9 +2,12 @@ import SwiftUI
 import AppKit
 
 final class JyncAppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Ensure the app activates cleanly even when launched via `swift run` or debugger.
         NSApp.setActivationPolicy(.regular)
+        if let icon = JyncButterflyLogo.renderAppIconImage(size: 256) {
+            NSApp.applicationIconImage = icon
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -24,13 +27,14 @@ struct JyncApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("Jync Control Center", id: "dashboard") {
+        Window("Jync", id: "dashboard") {
             DashboardView(coordinator: coordinator)
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }
-        .defaultSize(width: 740, height: 540)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 900, height: 600)
         .commands {
             CommandMenu("Jync") {
                 Button("Open Android App Launcher") {
@@ -45,11 +49,13 @@ struct JyncApp: App {
             }
         }
 
-        MenuBarExtra("Jync", systemImage: "iphone.and.arrow.forward") {
+        MenuBarExtra {
             JyncMenuBarView(coordinator: coordinator) {
                 openWindow(id: "dashboard")
                 NSApp.activate(ignoringOtherApps: true)
             }
+        } label: {
+            Image(systemName: "sparkles")
         }
         .menuBarExtraStyle(.window)
     }
