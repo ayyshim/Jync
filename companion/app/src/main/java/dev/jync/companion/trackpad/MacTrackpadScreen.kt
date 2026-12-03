@@ -952,6 +952,9 @@ private fun MultiTouchTrackpadSurface(
     val tapSlopPx = with(density) { 12.dp.toPx() }
     val tapDragPromotePx = with(density) { 5.dp.toPx() }
     val twoFingerTapSlopPx = with(density) { 10.dp.toPx() }
+    val twoFingerScrollLockPx = with(density) { 8.dp.toPx() }
+    val twoFingerPinchLockPx = with(density) { 22.dp.toPx() }
+    val twoFingerPinchStepPx = with(density) { 34.dp.toPx() }
     val twoFingerMinSpanPx = with(density) { 22.dp.toPx() }
     val twoFingerMaxSpanPx = with(density) { 155.dp.toPx() }
     val twoFingerMaxSpanChangePx = with(density) { 12.dp.toPx() }
@@ -1030,6 +1033,8 @@ private fun MultiTouchTrackpadSurface(
                     var accumDy = 0f
                     var prevTwoFingerSpan = 0f
                     var accumPinch = 0f
+                    var twoFingerScrollAccum = 0f
+                    var twoFingerLock = 0 // 0 = undecided, 1 = scroll (pinch cancelled), 2 = pinch (scroll cancelled)
                     var prevFourFingerSpread = 0f
                     var fourFingerAccumDx = 0f
                     var fourFingerAccumDy = 0f
@@ -1115,6 +1120,8 @@ private fun MultiTouchTrackpadSurface(
                                 accumDy = 0f
                                 prevTwoFingerSpan = 0f
                                 accumPinch = 0f
+                                twoFingerScrollAccum = 0f
+                                twoFingerLock = 0
                                 prevFourFingerSpread = 0f
                                 fourFingerAccumDx = 0f
                                 fourFingerAccumDy = 0f
@@ -1261,27 +1268,63 @@ private fun MultiTouchTrackpadSurface(
                                     val span = hypot(p0.position.x - p1.position.x, p0.position.y - p1.position.y)
                                     if (prevTwoFingerSpan > 0f) {
                                         val deltaSpan = span - prevTwoFingerSpan
-                                        accumPinch += deltaSpan
-                                        if (accumPinch > 95f) {
-                                            didTwoFingerScrollOrPinch = true
-                                            haptics.gestureConfirm()
-                                            TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_IN)
-                                            onGestureLabel("2F Pinch Zoom In (⌘+)")
-                                            accumPinch = 0f
-                                        } else if (accumPinch < -95f) {
-                                            didTwoFingerScrollOrPinch = true
-                                            haptics.gestureConfirm()
-                                            TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_OUT)
-                                            onGestureLabel("2F Pinch Zoom Out (⌘-)")
-                                            accumPinch = 0f
-                                        } else if (abs(deltaSpan) < 8f && (abs(dx) > 0.2f || abs(dy) > 0.2f)) {
-                                            didTwoFingerScrollOrPinch = true
-                                            TrackpadSender.sendScrollFloat(dx * 2.2f, dy * 2.2f)
-                                            if (dragHapticAccum >= 48f) {
-                                                dragHapticAccum = 0f
-                                                haptics.dragTick(heavy = false)
+
+                                        if (twoFingerLock == 0) {
+                                            twoFingerScrollAccum += stepDist
+                                            accumPinch += deltaSpan
+
+                                            if (twoFingerScrollAccum >= twoFingerScrollLockPx &&
+                                                twoFingerScrollAccum > abs(accumPinch) * 1.15f
+                                            ) {
+                                                // Lock into Scroll for the entire gesture -> cancel any pinch!
+                                                twoFingerLock = 1
+                                                accumPinch = 0f
+                                            } else if (abs(accumPinch) >= twoFingerPinchLockPx &&
+                                                abs(accumPinch) > twoFingerScrollAccum * 1.35f
+                                            ) {
+                                                // Lock into Pinch Zoom -> suppress accidental scroll jitter
+                                                twoFingerLock = 2
                                             }
-                                            onGestureLabel("2F Scroll")
+                                        }
+
+                                        when (twoFingerLock) {
+                                            1 -> {
+                                                // Scroll locked: ignore all span drift / accidental pinch mid-scroll!
+                                                accumPinch = 0f
+                                                if (abs(dx) > 0.2f || abs(dy) > 0.2f) {
+                                                    didTwoFingerScrollOrPinch = true
+                                                    TrackpadSender.sendScrollFloat(dx * 2.2f, dy * 2.2f)
+                                                    if (dragHapticAccum >= 48f) {
+                                                        dragHapticAccum = 0f
+                                                        haptics.dragTick(heavy = false)
+                                                    }
+                                                    onGestureLabel("2F Scroll")
+                                                }
+                                            }
+                                            2 -> {
+                                                accumPinch += deltaSpan
+                                                if (accumPinch >= twoFingerPinchStepPx) {
+                                                    didTwoFingerScrollOrPinch = true
+                                                    haptics.gestureConfirm()
+                                                    TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_IN)
+                                                    onGestureLabel("2F Pinch Zoom In (⌘+)")
+                                                    accumPinch = 0f
+                                                } else if (accumPinch <= -twoFingerPinchStepPx) {
+                                                    didTwoFingerScrollOrPinch = true
+                                                    haptics.gestureConfirm()
+                                                    TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_OUT)
+                                                    onGestureLabel("2F Pinch Zoom Out (⌘-)")
+                                                    accumPinch = 0f
+                                                }
+                                            }
+                                            else -> {
+                                                // Undecided first few dp: emit smooth scroll immediately if fingers move parallel
+                                                if (abs(deltaSpan) < 6f && (abs(dx) > 0.3f || abs(dy) > 0.3f)) {
+                                                    didTwoFingerScrollOrPinch = true
+                                                    TrackpadSender.sendScrollFloat(dx * 2.2f, dy * 2.2f)
+                                                    onGestureLabel("2F Scroll")
+                                                }
+                                            }
                                         }
                                     }
                                     prevTwoFingerSpan = span
@@ -1507,6 +1550,9 @@ private fun MultiTouchTrackpadSurface(
                             totalDistance = 0f
                             dragHapticAccum = 0f
                             prevTwoFingerSpan = 0f
+                            accumPinch = 0f
+                            twoFingerScrollAccum = 0f
+                            twoFingerLock = 0
                             prevFourFingerSpread = 0f
                         }
                     }
