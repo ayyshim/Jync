@@ -16,6 +16,9 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     private let injectQueue = DispatchQueue(label: "dev.jync.remote-input", qos: .userInteractive)
     private let multiplexer: ChannelMultiplexer
     private var leftButtonDown = false
+    private var lastLeftClickTime: TimeInterval = 0
+    private var lastLeftClickLocation: CGPoint = .zero
+    private var leftClickStreak: Int64 = 0
     private var cachedBounds: CGRect = .zero
     private var trackedCursor: CGPoint?
     private var lastMoveTimestamp: TimeInterval = 0
@@ -192,15 +195,39 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
 
         switch ev.state {
         case .down:
-            if ev.button == .left { leftButtonDown = true }
+            if ev.button == .left {
+                leftButtonDown = true
+                leftClickStreak = 0
+            }
             postMouse(type: downType, button: cgButton, at: loc, clickState: 1)
         case .up:
             if ev.button == .left { leftButtonDown = false }
             postMouse(type: upType, button: cgButton, at: loc, clickState: 1)
         case .click:
-            postMouse(type: downType, button: cgButton, at: loc, clickState: 1)
-            postMouse(type: upType, button: cgButton, at: loc, clickState: 1)
+            if ev.button == .left {
+                let now = CFAbsoluteTimeGetCurrent()
+                let maxInterval = max(0.45, NSEvent.doubleClickInterval)
+                let dist = hypot(loc.x - lastLeftClickLocation.x, loc.y - lastLeftClickLocation.y)
+                if (now - lastLeftClickTime) <= maxInterval && dist <= 12.0 {
+                    leftClickStreak = (leftClickStreak % 3) + 1
+                } else {
+                    leftClickStreak = 1
+                }
+                lastLeftClickTime = now
+                lastLeftClickLocation = loc
+                postMouse(type: downType, button: cgButton, at: loc, clickState: leftClickStreak)
+                postMouse(type: upType, button: cgButton, at: loc, clickState: leftClickStreak)
+            } else {
+                leftClickStreak = 0
+                postMouse(type: downType, button: cgButton, at: loc, clickState: 1)
+                postMouse(type: upType, button: cgButton, at: loc, clickState: 1)
+            }
         case .doubleClick:
+            if ev.button == .left {
+                lastLeftClickTime = CFAbsoluteTimeGetCurrent()
+                lastLeftClickLocation = loc
+                leftClickStreak = 2
+            }
             postMouse(type: downType, button: cgButton, at: loc, clickState: 1)
             postMouse(type: upType, button: cgButton, at: loc, clickState: 1)
             postMouse(type: downType, button: cgButton, at: loc, clickState: 2)
