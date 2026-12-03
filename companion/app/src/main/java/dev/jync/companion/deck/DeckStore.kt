@@ -13,6 +13,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+data class DeckWindow(
+    val windowId: Long,
+    val pid: Int,
+    val title: String,
+    val isFocused: Boolean,
+    val isMinimized: Boolean,
+    val isFullscreen: Boolean,
+    val displayIndex: Int? = null,
+    val isOnOtherSpace: Boolean = false
+)
+
 data class DeckApp(
     val bundleId: String,
     val name: String,
@@ -23,11 +34,12 @@ data class DeckApp(
     val displayIndex: Int? = null,
     val displayCount: Int = 1,
     val isOnOtherSpace: Boolean = false,
+    val windows: List<DeckWindow> = emptyList(),
     val iconBitmap: ImageBitmap?
 )
 
 /**
- * Live state store for monitor- & Space-aware Mac Deck apps synced over `CH_CONTROL` (`0x40`).
+ * Live state store for monitor-, Space-, and multi-window-aware Mac Deck apps synced over `CH_CONTROL` (`0x40`).
  */
 object DeckStore {
     private const val TAG = "JyncDeckStore"
@@ -58,6 +70,33 @@ object DeckStore {
             val displayCount = obj.optInt("displayCount", 1).coerceAtLeast(1)
             val isOnOtherSpace = obj.optBoolean("isOnOtherSpace", false)
 
+            val windows = ArrayList<DeckWindow>()
+            val winArr = obj.optJSONArray("windows")
+            if (winArr != null) {
+                for (wIdx in 0 until winArr.length()) {
+                    val wObj = winArr.optJSONObject(wIdx) ?: continue
+                    val wId = wObj.optLong("windowId", 0L)
+                    if (wId == 0L) continue
+                    val wDisp = if (wObj.has("displayIndex") && !wObj.isNull("displayIndex")) {
+                        wObj.optInt("displayIndex").takeIf { it > 0 }
+                    } else {
+                        null
+                    }
+                    windows.add(
+                        DeckWindow(
+                            windowId = wId,
+                            pid = wObj.optInt("pid", 0),
+                            title = wObj.optString("title", "Window ${wIdx + 1}"),
+                            isFocused = wObj.optBoolean("isFocused", false),
+                            isMinimized = wObj.optBoolean("isMinimized", false),
+                            isFullscreen = wObj.optBoolean("isFullscreen", false),
+                            displayIndex = wDisp,
+                            isOnOtherSpace = wObj.optBoolean("isOnOtherSpace", false)
+                        )
+                    )
+                }
+            }
+
             var bitmap = iconCache[bundleId]
             if (bitmap == null) {
                 val b64 = obj.optString("iconPngBase64", "")
@@ -80,6 +119,7 @@ object DeckStore {
                     displayIndex = displayIndex,
                     displayCount = displayCount,
                     isOnOtherSpace = isOnOtherSpace,
+                    windows = windows,
                     iconBitmap = bitmap
                 )
             )
@@ -97,15 +137,26 @@ object DeckStore {
                 isFullscreen = false,
                 isFrontmost = false,
                 displayIndex = null,
-                isOnOtherSpace = false
+                isOnOtherSpace = false,
+                windows = emptyList()
             )
         }
     }
 
-    fun sendAction(bundleId: String, action: String) {
+    fun sendAction(
+        bundleId: String,
+        action: String,
+        windowId: Long? = null,
+        pid: Int? = null,
+        windowTitle: String? = null
+    ) {
         val payload = JSONObject()
             .put("bundleId", bundleId)
             .put("action", action)
+        if (windowId != null) payload.put("windowId", windowId)
+        if (pid != null && pid > 0) payload.put("pid", pid)
+        if (!windowTitle.isNullOrBlank()) payload.put("windowTitle", windowTitle)
+
         MuxServer.sendJson(
             WireProtocol.Channel.CONTROL,
             WireProtocol.ControlOpcode.DECK_ACTION,
@@ -113,13 +164,6 @@ object DeckStore {
         )
     }
 
-    /**
-     * Authoritative Smart Tap evaluated on macOS:
-     * - Closed -> Launch
-     * - Minimized -> Restore & Focus on its display/Space
-     * - Open & Unfocused -> Switch to its Space/Monitor preserving Fullscreen state
-     * - Already Focused -> Toggle Fullscreen
-     */
     fun performSmartTap(app: DeckApp): String {
         sendAction(app.bundleId, "smartTap")
         return when {
@@ -136,14 +180,38 @@ object DeckStore {
         }
     }
 
-    /** Swipe Down on icon -> instant Minimize. */
+    fun performWindowSmartTap(app: DeckApp, window: DeckWindow): String {
+        sendAction(
+            bundleId = app.bundleId,
+            action = "smartTap",
+            windowId = window.windowId,
+            pid = window.pid,
+            windowTitle = window.title
+        )
+        return when {
+            window.isMinimized -> "Restored · ${window.title}"
+            !window.isFocused -> "Focused · ${window.title}"
+            else -> if (window.isFullscreen) "Exiting fullscreen · ${window.title}" else "Fullscreen · ${window.title}"
+        }
+    }
+
+    fun performWindowAction(app: DeckApp, window: DeckWindow, action: String, label: String): String {
+        sendAction(
+            bundleId = app.bundleId,
+            action = action,
+            windowId = window.windowId,
+            pid = window.pid,
+            windowTitle = window.title
+        )
+        return "$label · ${window.title}"
+    }
+
     fun performSwipeDownMinimize(app: DeckApp): String {
         if (!app.isRunning) return ""
         sendAction(app.bundleId, "minimize")
         return "Minimized ${app.name}"
     }
 
-    /** Swipe Up on icon -> instant Fullscreen toggle (or launch if closed). */
     fun performSwipeUpFullscreen(app: DeckApp): String {
         if (!app.isRunning) {
             sendAction(app.bundleId, "launch")

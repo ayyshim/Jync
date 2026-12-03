@@ -103,6 +103,7 @@ import dev.jync.companion.deck.DeckIconGrid
 import dev.jync.companion.deck.DeckStateLegend
 import dev.jync.companion.deck.DeckStore
 import dev.jync.companion.deck.DeckWindowActionDialog
+import dev.jync.companion.deck.DeckWindowPickerDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -155,6 +156,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     var showPortraitDeckOverlay by remember { mutableStateOf(false) }
     var isDeckExpanded by rememberSaveable { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
+    var windowPickerBundleId by remember { mutableStateOf<String?>(null) }
 
     fun setGestureLabelIfChanged(label: String) {
         if (lastGestureLabel != label) lastGestureLabel = label
@@ -407,7 +409,11 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         columns = if (isDeckExpanded) 6 else 3,
                         haptics = haptics,
                         onSmartTap = { app ->
-                            lastGestureLabel = DeckStore.performSmartTap(app)
+                            if (app.windows.size > 1) {
+                                windowPickerBundleId = app.bundleId
+                            } else {
+                                lastGestureLabel = DeckStore.performSmartTap(app)
+                            }
                         },
                         onSwipeDown = { app ->
                             val msg = DeckStore.performSwipeDownMinimize(app)
@@ -417,7 +423,8 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
                         },
                         onLongPress = { app ->
-                            if (app.isRunning) actionTarget = app
+                            if (app.windows.size > 1) windowPickerBundleId = app.bundleId
+                            else if (app.isRunning) actionTarget = app
                             else lastGestureLabel = DeckStore.performSmartTap(app)
                         },
                         modifier = Modifier.weight(1f)
@@ -572,7 +579,11 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                 compact = false,
                                 haptics = haptics,
                                 onSmartTap = { app ->
-                                    lastGestureLabel = DeckStore.performSmartTap(app)
+                                    if (app.windows.size > 1) {
+                                        windowPickerBundleId = app.bundleId
+                                    } else {
+                                        lastGestureLabel = DeckStore.performSmartTap(app)
+                                    }
                                 },
                                 onSwipeDown = { app ->
                                     val msg = DeckStore.performSwipeDownMinimize(app)
@@ -582,7 +593,8 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                     lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
                                 },
                                 onLongPress = { app ->
-                                    if (app.isRunning) actionTarget = app
+                                    if (app.windows.size > 1) windowPickerBundleId = app.bundleId
+                                    else if (app.isRunning) actionTarget = app
                                     else lastGestureLabel = DeckStore.performSmartTap(app)
                                 },
                                 modifier = Modifier.weight(1f)
@@ -724,6 +736,15 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+
+    windowPickerBundleId?.let { bundleId ->
+        DeckWindowPickerDialog(
+            bundleId = bundleId,
+            haptics = haptics,
+            onDismiss = { windowPickerBundleId = null },
+            onStatus = { setGestureLabelIfChanged(it) }
+        )
     }
 
     actionTarget?.let { target ->

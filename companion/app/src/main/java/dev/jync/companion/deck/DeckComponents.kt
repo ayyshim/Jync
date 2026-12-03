@@ -18,12 +18,15 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,11 +34,14 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +71,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.jync.companion.trackpad.TrackpadHaptics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -77,8 +86,7 @@ val DeckMinimizedOrange = Color(0xFFFBBF24)
 val DeckClosedBorder = Color(0x26FFFFFF)
 
 /**
- * Full-screen Mac Deck tab view: monitor & Space-aware 3-column grid with
- * Tap (Smart Focus / Fullscreen), Swipe Down (Minimize), Swipe Up (Fullscreen), and Hold (Actions).
+ * Full-screen Mac Deck tab view: monitor-, Space-, and multi-window-aware 3-column grid.
  */
 @Composable
 fun DeckTabScreen(
@@ -90,6 +98,7 @@ fun DeckTabScreen(
     val apps by DeckStore.apps.collectAsState()
     var lastStatus by remember { mutableStateOf<String?>(null) }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
+    var windowPickerBundleId by remember { mutableStateOf<String?>(null) }
 
     val focusedName = apps.firstOrNull { it.isRunning && !it.isMinimized && it.isFrontmost }?.name
     val openCount = apps.count { it.isRunning && !it.isMinimized }
@@ -144,7 +153,11 @@ fun DeckTabScreen(
                 compact = false,
                 haptics = haptics,
                 onSmartTap = { app ->
-                    lastStatus = DeckStore.performSmartTap(app)
+                    if (app.windows.size > 1) {
+                        windowPickerBundleId = app.bundleId
+                    } else {
+                        lastStatus = DeckStore.performSmartTap(app)
+                    }
                 },
                 onSwipeDown = { app ->
                     val msg = DeckStore.performSwipeDownMinimize(app)
@@ -154,8 +167,13 @@ fun DeckTabScreen(
                     lastStatus = DeckStore.performSwipeUpFullscreen(app)
                 },
                 onLongPress = { app ->
-                    if (app.isRunning) actionTarget = app
-                    else lastStatus = DeckStore.performSmartTap(app)
+                    if (app.windows.size > 1) {
+                        windowPickerBundleId = app.bundleId
+                    } else if (app.isRunning) {
+                        actionTarget = app
+                    } else {
+                        lastStatus = DeckStore.performSmartTap(app)
+                    }
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -163,11 +181,20 @@ fun DeckTabScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Tap = Smart Focus (again = Fullscreen) · Swipe ▼ = Minimize · Swipe ▲ = Fullscreen · Hold = More",
+            text = "Tap = Smart Focus (or Pick Window if ×2+) · Swipe ▼ = Min · Swipe ▲ = Full · Hold = More",
             color = Color.White.copy(alpha = 0.48f),
             fontSize = 11.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    windowPickerBundleId?.let { bundleId ->
+        DeckWindowPickerDialog(
+            bundleId = bundleId,
+            haptics = haptics,
+            onDismiss = { windowPickerBundleId = null },
+            onStatus = { lastStatus = it }
         )
     }
 
@@ -224,13 +251,7 @@ private fun LegendDot(color: Color, label: String, compact: Boolean) {
 }
 
 /**
- * Reusable 3-per-row smart Deck icon grid:
- * - Distinct Cyan Focused glow vs Green Open vs Orange Minimized vs Grey Closed
- * - Subtle D1/D2 display & FS fullscreen badges
- * - Tap = Smart Focus (switches to Space/Monitor preserving Fullscreen; toggles Fullscreen if already focused)
- * - Swipe Down on running icon = Minimize
- * - Swipe Up on running icon = Fullscreen toggle
- * - Long-Press = Full window actions menu (including Move to Next Display)
+ * Reusable smart Deck icon grid (3 columns compact, 6 columns expanded 90%).
  */
 @Composable
 fun DeckIconGrid(
@@ -283,7 +304,7 @@ private fun DeckAppTile(
 ) {
     val scope = rememberCoroutineScope()
     var rawDragY by remember { mutableFloatStateOf(0f) }
-    var activeSwipeDir by remember { mutableStateOf<Int>(0) } // -1 = up (FS), 1 = down (Min), 0 = none
+    var activeSwipeDir by remember { mutableStateOf<Int>(0) }
 
     val animatedOffsetY by animateFloatAsState(
         targetValue = rawDragY,
@@ -321,7 +342,7 @@ private fun DeckAppTile(
     val cornerRadius = if (compact) 14.dp else 18.dp
 
     val interactionModifier = if (app.isRunning) {
-        Modifier.pointerInput(app.bundleId, app.isRunning, app.isMinimized, app.isFrontmost) {
+        Modifier.pointerInput(app.bundleId, app.isRunning, app.isMinimized, app.isFrontmost, app.windows.size) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val startPos = down.position
@@ -372,13 +393,12 @@ private fun DeckAppTile(
                             longPressJob.cancel()
                         }
 
-                        // Detect intentional vertical swipe on a running icon
                         if (!longPressFired && abs(dy) > 22f && abs(dy) > abs(dx) * 1.15f) {
                             change.consume()
                             rawDragY = dy.coerceIn(-22f, 22f)
                             val nextDir = when {
-                                dy >= 34f -> 1   // Swipe down -> Minimize
-                                dy <= -34f -> -1 // Swipe up -> Fullscreen
+                                dy >= 34f -> 1
+                                dy <= -34f -> -1
                                 else -> 0
                             }
                             if (nextDir != swipeDir && nextDir != 0) {
@@ -396,7 +416,6 @@ private fun DeckAppTile(
             }
         }
     } else {
-        // Closed tiles keep standard clickable so vertical drags pass freely to scroll the grid
         Modifier.clickable {
             haptics.click()
             onSmartTap()
@@ -501,6 +520,26 @@ private fun DeckAppTile(
                 }
             }
 
+            // Bottom-right multi-window / multi-instance count badge (×2, ×3, ...)
+            if (app.isRunning && app.windows.size > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(if (compact) 3.dp else 5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xDD111827))
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = if (compact) 4.dp else 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "×${app.windows.size}",
+                        color = Color.White,
+                        fontSize = if (compact) 7.5.sp else 9.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
             // Live swipe action feedback overlay (▼ Min / ▲ Full)
             if (activeSwipeDir != 0) {
                 Box(
@@ -533,6 +572,301 @@ private fun DeckAppTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
+        )
+    }
+}
+
+/**
+ * Sleek live-updating Window / Instance Switcher for multi-window Mac apps.
+ * Tap any row for Smart Focus (or Toggle Fullscreen if focused), or tap inline quick icons
+ * for Fullscreen, Maximize, Minimize/Restore, Move Display, and Close Window.
+ */
+@Composable
+fun DeckWindowPickerDialog(
+    bundleId: String,
+    haptics: TrackpadHaptics,
+    onDismiss: () -> Unit,
+    onStatus: (String) -> Unit
+) {
+    val allApps by DeckStore.apps.collectAsState()
+    val app = allApps.firstOrNull { it.bundleId == bundleId }
+
+    if (app == null || !app.isRunning) {
+        onDismiss()
+        return
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xF5131024))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(24.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header: App icon + title + window count + Quit All + Close
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (app.iconBitmap != null) {
+                        Image(
+                            bitmap = app.iconBitmap,
+                            contentDescription = app.name,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = app.name,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${app.windows.size} windows · Tap row to focus or toggle fullscreen",
+                            color = Color.White.copy(alpha = 0.56f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x28F43F5E))
+                            .border(1.dp, Color(0x55F43F5E), CircleShape)
+                            .clickable {
+                                haptics.dragStart()
+                                DeckStore.sendAction(app.bundleId, "quit")
+                                onStatus("Quit ${app.name}")
+                                onDismiss()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Quit All",
+                            color = Color(0xFFFB7185),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            haptics.click()
+                            onDismiss()
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close Picker",
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(app.windows, key = { it.windowId }) { win ->
+                    val stateColor = when {
+                        win.isMinimized -> DeckMinimizedOrange
+                        win.isFocused -> DeckFocusedCyan
+                        else -> DeckOpenGreen
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(
+                                if (win.isFocused) DeckFocusedCyan.copy(alpha = 0.14f)
+                                else Color.White.copy(alpha = 0.06f)
+                            )
+                            .border(
+                                width = if (win.isFocused) 1.5.dp else 1.dp,
+                                color = stateColor.copy(alpha = if (win.isFocused) 0.70f else 0.35f),
+                                shape = RoundedCornerShape(15.dp)
+                            )
+                            .clickable {
+                                haptics.click()
+                                onStatus(DeckStore.performWindowSmartTap(app, win))
+                                onDismiss()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        // State dot
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(stateColor)
+                        )
+
+                        // Window Title + State Badges
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = win.title,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (win.isFocused) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val statusWord = when {
+                                    win.isMinimized -> "Minimized"
+                                    win.isFocused -> "Focused"
+                                    else -> "Open"
+                                }
+                                MiniTag(text = statusWord, tint = stateColor)
+                                if (win.isFullscreen) {
+                                    MiniTag(text = "FS", tint = DeckFocusedCyan)
+                                }
+                                if (app.displayCount > 1 && win.displayIndex != null) {
+                                    MiniTag(text = "D${win.displayIndex}", tint = Color(0xFFC084FC))
+                                }
+                                if (win.isOnOtherSpace && !win.isFullscreen) {
+                                    MiniTag(text = "Other Space", tint = Color(0xFF94A3B8))
+                                }
+                            }
+                        }
+
+                        // Inline 1-tap per-window action icons
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            WindowActionIcon(
+                                icon = if (win.isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = "Toggle Fullscreen",
+                                tint = DeckOpenGreen
+                            ) {
+                                haptics.gestureConfirm()
+                                onStatus(DeckStore.performWindowAction(app, win, "toggleFullscreen", "Fullscreen"))
+                            }
+
+                            WindowActionIcon(
+                                icon = Icons.Rounded.OpenInFull,
+                                contentDescription = "Maximize",
+                                tint = Color(0xFF60A5FA)
+                            ) {
+                                haptics.click()
+                                onStatus(DeckStore.performWindowAction(app, win, "maximize", "Maximized"))
+                            }
+
+                            WindowActionIcon(
+                                icon = if (win.isMinimized) Icons.Rounded.Visibility else Icons.Rounded.Remove,
+                                contentDescription = if (win.isMinimized) "Restore" else "Minimize",
+                                tint = DeckMinimizedOrange
+                            ) {
+                                haptics.dragStart()
+                                val act = if (win.isMinimized) "focus" else "minimize"
+                                val lbl = if (win.isMinimized) "Restored" else "Minimized"
+                                onStatus(DeckStore.performWindowAction(app, win, act, lbl))
+                            }
+
+                            if (app.displayCount > 1) {
+                                WindowActionIcon(
+                                    icon = Icons.Rounded.DesktopWindows,
+                                    contentDescription = "Move Display",
+                                    tint = Color(0xFFC084FC)
+                                ) {
+                                    haptics.click()
+                                    onStatus(DeckStore.performWindowAction(app, win, "moveToNextDisplay", "Moved display"))
+                                }
+                            }
+
+                            WindowActionIcon(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Close Window",
+                                tint = Color(0xFFFB7185)
+                            ) {
+                                haptics.dragStart()
+                                onStatus(DeckStore.performWindowAction(app, win, "closeWindow", "Closed"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniTag(text: String, tint: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(tint.copy(alpha = 0.18f))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = text,
+            color = tint,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun WindowActionIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.30f), RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(16.dp)
         )
     }
 }
@@ -666,7 +1000,7 @@ fun DeckWindowActionDialog(
 
 @Composable
 private fun DeckDialogActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     tint: Color,
     onClick: () -> Unit
