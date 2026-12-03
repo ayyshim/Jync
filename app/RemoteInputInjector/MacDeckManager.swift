@@ -27,6 +27,31 @@ private let resolvedAXGetWindowID: AXUIElementGetWindowFn? = {
     return unsafeBitCast(sym, to: AXUIElementGetWindowFn.self)
 }()
 
+public struct WindowMenuEntry: Sendable, Equatable {
+    public let title: String
+    public let markChar: String
+    public let hasCmdShortcut: Bool
+    public let hasSubmenu: Bool
+    public let isEnabled: Bool
+    public let isSeparator: Bool
+
+    public init(
+        title: String,
+        markChar: String = "",
+        hasCmdShortcut: Bool = false,
+        hasSubmenu: Bool = false,
+        isEnabled: Bool = true,
+        isSeparator: Bool = false
+    ) {
+        self.title = title
+        self.markChar = markChar
+        self.hasCmdShortcut = hasCmdShortcut
+        self.hasSubmenu = hasSubmenu
+        self.isEnabled = isEnabled
+        self.isSeparator = isSeparator
+    }
+}
+
 private struct CGWindowEntry: Sendable {
     let windowId: UInt32
     let pid: pid_t
@@ -261,11 +286,34 @@ public final class MacDeckManager: ObservableObject {
 
             case .moveToNextDisplay:
                 if let targetApp {
-                    await self.moveTargetToNextDisplay(
+                    await self.moveTargetDisplay(
                         running: targetApp,
                         bundleId: bundleId,
                         windowId: windowId,
-                        windowTitle: windowTitle
+                        windowTitle: windowTitle,
+                        direction: 0
+                    )
+                }
+
+            case .moveToLeftDisplay:
+                if let targetApp {
+                    await self.moveTargetDisplay(
+                        running: targetApp,
+                        bundleId: bundleId,
+                        windowId: windowId,
+                        windowTitle: windowTitle,
+                        direction: -1
+                    )
+                }
+
+            case .moveToRightDisplay:
+                if let targetApp {
+                    await self.moveTargetDisplay(
+                        running: targetApp,
+                        bundleId: bundleId,
+                        windowId: windowId,
+                        windowTitle: windowTitle,
+                        direction: 1
                     )
                 }
 
@@ -472,11 +520,16 @@ public final class MacDeckManager: ObservableObject {
         _ = pressWindowButton(win, attribute: kAXZoomButtonAttribute as CFString)
     }
 
-    private func moveTargetToNextDisplay(
+    /// Moves the targeted window across monitors:
+    /// - `direction == -1`: one display to the left (clamped at leftmost display)
+    /// - `direction == 1`: one display to the right (clamped at rightmost display)
+    /// - `direction == 0`: cycle to next display
+    private func moveTargetDisplay(
         running: NSRunningApplication,
         bundleId: String,
         windowId: UInt32?,
-        windowTitle: String?
+        windowTitle: String?,
+        direction: Int
     ) async {
         let screens = orderedScreens()
         guard screens.count > 1,
@@ -484,12 +537,27 @@ public final class MacDeckManager: ObservableObject {
             return
         }
 
-        await openOrFocusWindow(bundleId: bundleId, running: running, windowId: windowId, windowTitle: windowTitle)
-        try? await Task.sleep(nanoseconds: 220_000_000)
-
         let pid = running.processIdentifier
+        let initiallyVisible = (findAXWindow(pid: pid, windowId: windowId, title: windowTitle) != nil)
+        await openOrFocusWindow(bundleId: bundleId, running: running, windowId: windowId, windowTitle: windowTitle)
+        try? await Task.sleep(nanoseconds: initiallyVisible ? 180_000_000 : 460_000_000)
+
         guard let win = findAXWindow(pid: pid, windowId: windowId, title: windowTitle) ?? primaryStandardWindow(for: pid) else {
             return
+        }
+
+        let currentScreen = screenContaining(window: win) ?? NSScreen.main ?? screens[0]
+        let currentIdx = screens.firstIndex(where: { $0 == currentScreen }) ?? 0
+
+        let targetIdx: Int
+        if direction < 0 {
+            guard currentIdx > 0 else { return } // Already on leftmost display
+            targetIdx = currentIdx - 1
+        } else if direction > 0 {
+            guard currentIdx < screens.count - 1 else { return } // Already on rightmost display
+            targetIdx = currentIdx + 1
+        } else {
+            targetIdx = (currentIdx + 1) % screens.count
         }
 
         let wasFullscreen = Self.probeIsWindowFullscreen(win)
@@ -499,10 +567,7 @@ public final class MacDeckManager: ObservableObject {
             try? await Task.sleep(nanoseconds: 650_000_000)
         }
 
-        let currentScreen = screenContaining(window: win) ?? NSScreen.main ?? screens[0]
-        let currentIdx = screens.firstIndex(where: { $0 == currentScreen }) ?? 0
-        let nextScreen = screens[(currentIdx + 1) % screens.count]
-
+        let nextScreen = screens[targetIdx]
         let visible = nextScreen.visibleFrame
         let currentSize = windowFrame(win)?.size ?? CGSize(width: min(1100, visible.width * 0.85), height: min(760, visible.height * 0.85))
         let newWidth = min(currentSize.width, visible.width)
@@ -513,10 +578,10 @@ public final class MacDeckManager: ObservableObject {
         )
 
         _ = setWindowFrame(win, origin: newOrigin, size: CGSize(width: newWidth, height: newHeight))
-        lastKnownDisplayIndex[bundleId] = ((currentIdx + 1) % screens.count) + 1
+        lastKnownDisplayIndex[bundleId] = targetIdx + 1
 
         if wasFullscreen {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 260_000_000)
             _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanTrue)
             lastKnownFullscreen[bundleId] = true
         }
@@ -607,15 +672,23 @@ public final class MacDeckManager: ObservableObject {
             let pid: pid_t
             let isHidden: Bool
         }
-        var runningByBundle: [String: [RunningSnap]] = [:]
+        var regularByBundle: [String: [RunningSnap]] = [:]
+        var accessoryByBundle: [String: [RunningSnap]] = [:]
         for app in NSWorkspace.shared.runningApplications {
-            if let bid = app.bundleIdentifier {
-                runningByBundle[bid, default: []].append(
-                    RunningSnap(bundleId: bid, pid: app.processIdentifier, isHidden: app.isHidden)
-                )
+            guard let bid = app.bundleIdentifier else { continue }
+            let snap = RunningSnap(bundleId: bid, pid: app.processIdentifier, isHidden: app.isHidden)
+            if app.activationPolicy == .regular {
+                regularByBundle[bid, default: []].append(snap)
+            } else if app.activationPolicy == .accessory {
+                accessoryByBundle[bid, default: []].append(snap)
             }
         }
+        var runningByBundle: [String: [RunningSnap]] = accessoryByBundle
+        for (bid, snaps) in regularByBundle {
+            runningByBundle[bid] = snaps
+        }
 
+        let axTrusted = AXIsProcessTrusted()
         let knownFS = lastKnownFullscreen
         let knownDisp = lastKnownDisplayIndex
         let titleCache = cachedWindowTitles
@@ -672,6 +745,7 @@ public final class MacDeckManager: ObservableObject {
                         : nil
 
                     var seenWinIds = Set<UInt32>()
+                    var pidWindowTitles: [String] = []
 
                     for (idx, axWin) in axWins.enumerated() {
                         let rawId = Self.probeWindowID(axWin) ?? UInt32(bitPattern: Int32(inst.pid) &* 1000 &+ Int32(idx + 1))
@@ -684,6 +758,7 @@ public final class MacDeckManager: ObservableObject {
                         if !rawTitle.isEmpty {
                             discoveredTitles[rawId] = rawTitle
                         }
+                        pidWindowTitles.append(bestTitle)
 
                         let isMin = inst.isHidden || Self.probeIsWindowMinimized(axWin)
                         let isFS = Self.probeIsWindowFullscreen(axWin) || (cgMatch?.looksFullscreen == true)
@@ -705,17 +780,55 @@ public final class MacDeckManager: ObservableObject {
                         ))
                     }
 
-                    // Merge off-Space windows (visible in CGWindowList across Spaces even when omitted by AXUIElement)
+                    // Merge genuine off-Space windows (omitted by AXUIElement because they live on another Space).
+                    // Match Window-menu titles 1-for-1 against active AX windows so duplicate titles work cleanly.
                     let menuTitles = Self.probeWindowMenuTitles(for: inst.pid)
-                    var unmatchedMenuTitles = menuTitles.filter { mt in
-                        !combinedWindows.contains(where: { $0.title == mt })
+                    var unmatchedMenuTitles = menuTitles
+                    for existingTitle in pidWindowTitles {
+                        if let matchIdx = unmatchedMenuTitles.firstIndex(where: { Self.windowTitlesMatch(existingTitle, $0) }) {
+                            unmatchedMenuTitles.remove(at: matchIdx)
+                        }
                     }
 
-                    for cgEntry in cgList where !seenWinIds.contains(cgEntry.windowId) {
-                        var title = !cgEntry.name.isEmpty ? cgEntry.name : (titleCache[cgEntry.windowId] ?? "")
-                        if title.isEmpty, !unmatchedMenuTitles.isEmpty {
-                            title = unmatchedMenuTitles.removeFirst()
+                    // When Accessibility is trusted, AXUIElement already enumerated every real standard window
+                    // on active Spaces. Remaining onscreen CGWindows are internal overlays/toolbars (e.g.
+                    // Chrome's NSToolbarFullScreenWindow) and must NOT be promoted to separate Deck windows.
+                    var offSpaceCandidates = cgList.filter { entry in
+                        guard !seenWinIds.contains(entry.windowId) else { return false }
+                        if axTrusted && entry.isOnscreen { return false }
+                        return true
+                    }
+                    offSpaceCandidates.sort { a, b in
+                        if a.looksFullscreen != b.looksFullscreen { return a.looksFullscreen }
+                        return (a.bounds.width * a.bounds.height) > (b.bounds.width * b.bounds.height)
+                    }
+
+                    // If this app populates its macOS Window menu, treat unmatchedMenuTitles.count as
+                    // the authoritative ceiling on off-Space windows so hidden helper CGWindows cannot slip in.
+                    if !menuTitles.isEmpty {
+                        if unmatchedMenuTitles.isEmpty {
+                            offSpaceCandidates.removeAll()
+                        } else if offSpaceCandidates.count > unmatchedMenuTitles.count {
+                            offSpaceCandidates = Array(offSpaceCandidates.prefix(unmatchedMenuTitles.count))
                         }
+                    }
+
+                    for cgEntry in offSpaceCandidates {
+                        var title = ""
+                        if !cgEntry.name.isEmpty {
+                            title = cgEntry.name
+                            if let matchIdx = unmatchedMenuTitles.firstIndex(where: { Self.windowTitlesMatch(cgEntry.name, $0) }) {
+                                unmatchedMenuTitles.remove(at: matchIdx)
+                            }
+                        } else if let cached = titleCache[cgEntry.windowId],
+                                  let matchIdx = unmatchedMenuTitles.firstIndex(where: { Self.windowTitlesMatch(cached, $0) }) {
+                            title = unmatchedMenuTitles.remove(at: matchIdx)
+                        } else if !unmatchedMenuTitles.isEmpty {
+                            title = unmatchedMenuTitles.removeFirst()
+                        } else if let cached = titleCache[cgEntry.windowId], !cached.isEmpty {
+                            title = cached
+                        }
+
                         if title.isEmpty {
                             title = "Window \(combinedWindows.count + 1)"
                         } else {
@@ -782,6 +895,7 @@ public final class MacDeckManager: ObservableObject {
 
                 var items: [DeckAppItem] = []
                 var signatures: [DeckStateSignature] = []
+                var activeWindowIDs = Set<UInt32>()
 
                 for p in probed {
                     guard let url = self.appURL(for: p.bundleId) else { continue }
@@ -790,6 +904,9 @@ public final class MacDeckManager: ObservableObject {
                     let shouldIncludeIcon = !self.sentIconBundleIDs.contains(p.bundleId)
                     let icon = shouldIncludeIcon ? self.cachedPngIcon(bundleId: p.bundleId, appURL: url) : nil
 
+                    for w in p.windows {
+                        activeWindowIDs.insert(w.windowId)
+                    }
                     for (wid, t) in p.discoveredTitles {
                         self.cachedWindowTitles[wid] = t
                     }
@@ -829,6 +946,8 @@ public final class MacDeckManager: ObservableObject {
                         iconPngBase64: icon
                     ))
                 }
+
+                self.cachedWindowTitles = self.cachedWindowTitles.filter { activeWindowIDs.contains($0.key) }
 
                 let changed = (signatures != self.lastSignature)
                 self.lastSignature = signatures
@@ -1123,6 +1242,153 @@ public final class MacDeckManager: ObservableObject {
         return nil
     }
 
+    public nonisolated static func isLikelyPhantomCGWindow(
+        rect: CGRect,
+        isOnscreen: Bool,
+        alpha: Double,
+        primaryHeight: CGFloat,
+        screenFrames: [CGRect]
+    ) -> Bool {
+        if alpha <= 0.01 { return true }
+        if rect.width < 160 || rect.height < 160 { return true }
+
+        // macOS allocates a hidden 500x500 backing window at Cocoa origin (0, 0)
+        // (CG origin (0, primaryHeight - 500)) for Cocoa/Chromium/Tauri/SwiftUI apps.
+        if !isOnscreen
+            && abs(rect.origin.x) <= 2
+            && abs(rect.origin.y - (primaryHeight - 500)) <= 2
+            && abs(rect.width - 500) <= 2
+            && abs(rect.height - 500) <= 2 {
+            return true
+        }
+
+        // Fullscreen toolbar/menu-bar overlay container (e.g. Chrome's NSToolbarFullScreenWindow)
+        if rect.height <= 200 {
+            for frame in screenFrames {
+                let topCGY = primaryHeight - frame.maxY
+                if abs(rect.width - frame.width) <= 4
+                    && abs(rect.minX - frame.minX) <= 4
+                    && abs(rect.minY - topCGY) <= 4 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    public nonisolated static func windowTitlesMatch(_ a: String, _ b: String) -> Bool {
+        let lhs = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = b.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        if lhs.caseInsensitiveCompare(rhs) == .orderedSame { return true }
+        let shorter = min(lhs.count, rhs.count)
+        if shorter >= 4 && (lhs.localizedCaseInsensitiveContains(rhs) || rhs.localizedCaseInsensitiveContains(lhs)) {
+            return true
+        }
+        // Handle macOS/Chrome middle- or end-truncated Window menu titles containing "…"
+        for (truncated, full) in [(lhs, rhs), (rhs, lhs)] {
+            if let range = truncated.range(of: "…") ?? truncated.range(of: "...") {
+                let prefix = String(truncated[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let suffix = String(truncated[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let prefixOK = prefix.count >= 4 && full.lowercased().hasPrefix(prefix.lowercased())
+                let suffixOK = suffix.isEmpty || full.lowercased().hasSuffix(suffix.lowercased())
+                if prefixOK && suffixOK { return true }
+            }
+        }
+        return false
+    }
+
+    public nonisolated static func extractWindowTitlesFromMenuItems(_ entries: [WindowMenuEntry]) -> [String] {
+        let alwaysExcludedExact: Set<String> = [
+            "minimize", "minimize all", "zoom", "zoom all", "fill", "center",
+            "move & resize", "full screen tile", "tile window to left of screen",
+            "tile window to right of screen", "move window to left side of screen",
+            "move window to right side of screen", "replace tiled window",
+            "remove window from set", "bring all to front", "arrange in front",
+            "merge all windows", "show previous tab", "show next tab",
+            "select next tab", "select previous tab", "move tab to new window",
+            "duplicate tab", "pin tab", "mute site", "close other tabs",
+            "show as tab", "show tab bar", "show all tabs", "close window",
+            "cycle through windows", "name window...", "name window…",
+            "switch window...", "switch window…", "downloads", "history",
+            "extensions", "task manager", "bookmarks", "bookmark manager",
+            "developer", "tab overview", "always show toolbar in full screen",
+            "always show full urls", "confirm to quit"
+        ]
+        let displayMovePrefixes = [
+            "move to ", "move all to ", "move window to ", "tile window ",
+            "replace tiled ", "remove window from "
+        ]
+        let extraCommandPrefixes = [
+            "always show ", "group tab", "move tab ", "switch window"
+        ]
+
+        func isDisplayOrSystemCommand(_ entry: WindowMenuEntry, strictCommands: Bool) -> Bool {
+            if entry.isSeparator || entry.title.isEmpty { return true }
+            if entry.hasSubmenu || entry.hasCmdShortcut || !entry.isEnabled { return true }
+            let lower = entry.title.lowercased()
+            if alwaysExcludedExact.contains(lower) { return true }
+            if entry.markChar.isEmpty && displayMovePrefixes.contains(where: { lower.hasPrefix($0) }) {
+                return true
+            }
+            if strictCommands && extraCommandPrefixes.contains(where: { lower.hasPrefix($0) }) {
+                return true
+            }
+            return false
+        }
+
+        func splitSections(_ slice: ArraySlice<WindowMenuEntry>) -> [[WindowMenuEntry]] {
+            var sections: [[WindowMenuEntry]] = []
+            var current: [WindowMenuEntry] = []
+            for item in slice {
+                if item.isSeparator || item.title.isEmpty {
+                    if !current.isEmpty {
+                        sections.append(current)
+                        current = []
+                    }
+                } else {
+                    current.append(item)
+                }
+            }
+            if !current.isEmpty {
+                sections.append(current)
+            }
+            return sections
+        }
+
+        func isWindowMark(_ mark: String) -> Bool {
+            mark == "✓" || mark == "♦" || mark == "•" || mark == "–" || mark == "-"
+        }
+
+        // Standard AppKit/Chromium/Electron Window menus place all open windows
+        // strictly AFTER "Bring All to Front" (with macOS 15+/26+ sometimes adding
+        // "Move to <Display>" / "Move All to <Display>" below the window list).
+        if let bringIdx = entries.firstIndex(where: {
+            let lower = $0.title.lowercased()
+            return lower == "bring all to front" || lower == "arrange in front"
+        }) {
+            let afterBring = entries[(bringIdx + 1)...]
+            let candidateSections = splitSections(afterBring).compactMap { sec -> [WindowMenuEntry]? in
+                let filtered = sec.filter { !isDisplayOrSystemCommand($0, strictCommands: false) }
+                return filtered.isEmpty ? nil : filtered
+            }
+            if let marked = candidateSections.first(where: { $0.contains(where: { isWindowMark($0.markChar) }) }) {
+                return marked.map(\.title)
+            }
+            return candidateSections.first?.map(\.title) ?? []
+        }
+
+        // Fallback for custom Window menus without "Bring All to Front":
+        let candidateSections = splitSections(entries[...]).compactMap { sec -> [WindowMenuEntry]? in
+            let filtered = sec.filter { !isDisplayOrSystemCommand($0, strictCommands: true) }
+            return filtered.isEmpty ? nil : filtered
+        }
+        if let marked = candidateSections.last(where: { $0.contains(where: { isWindowMark($0.markChar) }) }) {
+            return marked.map(\.title)
+        }
+        return candidateSections.last?.map(\.title) ?? []
+    }
+
     private nonisolated static func probeAllCGWindowsByPID(
         screenFrames: [CGRect],
         primaryHeight: CGFloat
@@ -1141,9 +1407,19 @@ public final class MacDeckManager: ObservableObject {
                   let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
                 continue
             }
-            guard cgRect.width >= 120, cgRect.height >= 120 else { continue }
 
             let isOnscreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            if isLikelyPhantomCGWindow(
+                rect: cgRect,
+                isOnscreen: isOnscreen,
+                alpha: alpha,
+                primaryHeight: primaryHeight,
+                screenFrames: screenFrames
+            ) {
+                continue
+            }
+
             let name = (info[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let cocoaCenter = CGPoint(x: cgRect.midX, y: primaryHeight - cgRect.midY)
 
@@ -1189,21 +1465,30 @@ public final class MacDeckManager: ObservableObject {
               let allWindows = value as? [AXUIElement] else {
             return []
         }
-        let standard = allWindows.filter { win in
+        let excludedSubroles: Set<String> = [
+            "AXDialog",
+            "AXSystemDialog",
+            "AXFloatingWindow",
+            "AXSystemFloatingWindow",
+            "AXSheet",
+            "AXDrawer",
+            "AXPopover",
+            "AXHelpTag",
+            "AXUnknown"
+        ]
+        return allWindows.filter { win in
             var subroleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(win, kAXSubroleAttribute as CFString, &subroleRef) == .success,
                let subrole = subroleRef as? String {
                 if subrole == (kAXStandardWindowSubrole as String) { return true }
-                if subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXFloatingWindow" {
-                    return false
-                }
+                if excludedSubroles.contains(subrole) { return false }
             }
+            if probeIsWindowMinimized(win) { return true }
             if let rect = probeAXFrame(win) {
-                return rect.width >= 120 && rect.height >= 120
+                return rect.width >= 160 && rect.height >= 160
             }
-            return true
+            return false
         }
-        return standard.isEmpty ? allWindows : standard
     }
 
     private nonisolated static func probeWindowMenuTitles(for pid: pid_t) -> [String] {
@@ -1220,15 +1505,6 @@ public final class MacDeckManager: ObservableObject {
             return []
         }
 
-        let standardCommands: Set<String> = [
-            "Minimize", "Minimize All", "Zoom", "Fill", "Center", "Move & Resize",
-            "Full Screen Tile", "Tile Window to Left of Screen", "Tile Window to Right of Screen",
-            "Move Window to Left Side of Screen", "Move Window to Right Side of Screen",
-            "Replace Tiled Window", "Remove Window from Set", "Bring All to Front",
-            "Merge All Windows", "Show Previous Tab", "Show Next Tab", "Move Tab to New Window",
-            "Show Tab Bar", "Show All Tabs", "Close Window", "Cycle Through Windows"
-        ]
-
         for barItem in barItems {
             guard probeAXTitle(barItem).caseInsensitiveCompare("Window") == .orderedSame else { continue }
             var subMenusRef: CFTypeRef?
@@ -1243,15 +1519,47 @@ public final class MacDeckManager: ObservableObject {
                 continue
             }
 
-            // macOS lists open window titles at the bottom of the "Window" menu (after standard commands).
-            var titles: [String] = []
-            for item in items.reversed() {
-                let t = probeAXTitle(item)
-                if t.isEmpty { break }
-                if standardCommands.contains(t) || t.hasPrefix("Move to ") { break }
-                titles.append(t)
+            let entries: [WindowMenuEntry] = items.map { item in
+                let title = probeAXTitle(item)
+
+                var markRef: CFTypeRef?
+                let mark: String = (AXUIElementCopyAttributeValue(item, "AXMenuItemMarkChar" as CFString, &markRef) == .success)
+                    ? ((markRef as? String) ?? "")
+                    : ""
+
+                var cmdCharRef: CFTypeRef?
+                let hasCmdChar = AXUIElementCopyAttributeValue(item, "AXMenuItemCmdChar" as CFString, &cmdCharRef) == .success
+                    && !((cmdCharRef as? String)?.isEmpty ?? true)
+
+                var cmdVKeyRef: CFTypeRef?
+                let hasCmdVKey = AXUIElementCopyAttributeValue(item, "AXMenuItemCmdVirtualKey" as CFString, &cmdVKeyRef) == .success
+                    && ((cmdVKeyRef as? Int) ?? 0) != 0
+
+                var childrenRef: CFTypeRef?
+                let hasSubmenu = AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &childrenRef) == .success
+                    && !((childrenRef as? [AXUIElement])?.isEmpty ?? true)
+
+                var enabledRef: CFTypeRef?
+                let isEnabled = (AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabledRef) == .success)
+                    ? ((enabledRef as? Bool) ?? true)
+                    : true
+
+                var roleDescRef: CFTypeRef?
+                let roleDesc = (AXUIElementCopyAttributeValue(item, kAXRoleDescriptionAttribute as CFString, &roleDescRef) == .success)
+                    ? ((roleDescRef as? String)?.lowercased() ?? "")
+                    : ""
+
+                let isSep = title.isEmpty || roleDesc.contains("separator")
+                return WindowMenuEntry(
+                    title: title,
+                    markChar: mark,
+                    hasCmdShortcut: hasCmdChar || hasCmdVKey,
+                    hasSubmenu: hasSubmenu,
+                    isEnabled: isEnabled,
+                    isSeparator: isSep
+                )
             }
-            return titles.reversed()
+            return extractWindowTitlesFromMenuItems(entries)
         }
         return []
     }

@@ -333,6 +333,8 @@ public enum DeckActionKind: String, Codable, Equatable, Sendable {
     case maximize
     case toggleFullscreen
     case moveToNextDisplay
+    case moveToLeftDisplay
+    case moveToRightDisplay
     case closeWindow
     case quit
 }

@@ -165,6 +165,8 @@ final class JyncProtocolTests: XCTestCase {
         XCTAssertEqual(decodedAction.action, .smartTap)
         XCTAssertEqual(decodedAction.windowId, 901)
         XCTAssertEqual(DeckActionKind.moveToNextDisplay.rawValue, "moveToNextDisplay")
+        XCTAssertEqual(DeckActionKind.moveToLeftDisplay.rawValue, "moveToLeftDisplay")
+        XCTAssertEqual(DeckActionKind.moveToRightDisplay.rawValue, "moveToRightDisplay")
         XCTAssertEqual(DeckActionKind.closeWindow.rawValue, "closeWindow")
         XCTAssertEqual(ControlOpcode.deckState.rawValue, 0x40)
         XCTAssertEqual(ControlOpcode.deckAction.rawValue, 0x41)
@@ -174,5 +176,116 @@ final class JyncProtocolTests: XCTestCase {
         let decodedFg = try JSONDecoder().decode(ForegroundAppEvent.self, from: encodedFg)
         XCTAssertEqual(decodedFg, fg)
         XCTAssertEqual(ControlOpcode.foregroundApp.rawValue, 0x16)
+    }
+
+    func testDeckPhantomWindowFilteringAndWindowMenuParsing() {
+        let screens = [
+            CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+            CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        ]
+        let primaryHeight: CGFloat = 1080
+
+        // macOS default hidden 500x500 backing window at (0, primaryHeight - 500) -> phantom
+        XCTAssertTrue(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: 0, y: 580, width: 500, height: 500),
+            isOnscreen: false,
+            alpha: 1.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+
+        // Chrome fullscreen toolbar overlay NSToolbarFullScreenWindow (1920x158 and 1920x180 at top) -> phantom
+        XCTAssertTrue(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: 0, y: 0, width: 1920, height: 158),
+            isOnscreen: true,
+            alpha: 1.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+        XCTAssertTrue(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: 0, y: 0, width: 1920, height: 180),
+            isOnscreen: true,
+            alpha: 1.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+
+        // Zero-alpha window -> phantom
+        XCTAssertTrue(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: 100, y: 100, width: 1000, height: 700),
+            isOnscreen: true,
+            alpha: 0.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+
+        // Real Chrome fullscreen window (1920x958 below toolbar), Proton Authenticator (1452x1001), Antigravity (1920x1080) -> kept
+        XCTAssertFalse(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: 0, y: 122, width: 1920, height: 958),
+            isOnscreen: true,
+            alpha: 1.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+        XCTAssertFalse(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: 234, y: 30, width: 1452, height: 1001),
+            isOnscreen: false,
+            alpha: 1.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+        XCTAssertFalse(MacDeckManager.isLikelyPhantomCGWindow(
+            rect: CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+            isOnscreen: false,
+            alpha: 1.0,
+            primaryHeight: primaryHeight,
+            screenFrames: screens
+        ))
+
+        // Chrome Window menu with macOS 15+/26+ "Move All to <Display>" at the bottom
+        let chromeMenu: [WindowMenuEntry] = [
+            WindowMenuEntry(title: "Minimize", hasCmdShortcut: true),
+            WindowMenuEntry(title: "Zoom"),
+            WindowMenuEntry(title: "Move & Resize", hasSubmenu: true),
+            WindowMenuEntry(title: "", isSeparator: true),
+            WindowMenuEntry(title: "Always Show Toolbar in Full Screen", markChar: "✓"),
+            WindowMenuEntry(title: "", isSeparator: true),
+            WindowMenuEntry(title: "Bring All to Front"),
+            WindowMenuEntry(title: "", isSeparator: true),
+            WindowMenuEntry(title: "(21) GTA 6 First Major Update - YouTube", markChar: "✓"),
+            WindowMenuEntry(title: "", isSeparator: true),
+            WindowMenuEntry(title: "Move to Built-in Display"),
+            WindowMenuEntry(title: "Move All to DELL S2721HGF (2)")
+        ]
+        XCTAssertEqual(
+            MacDeckManager.extractWindowTitlesFromMenuItems(chromeMenu),
+            ["(21) GTA 6 First Major Update - YouTube"]
+        )
+
+        // Multi-window IDE menu
+        let ideMenu: [WindowMenuEntry] = [
+            WindowMenuEntry(title: "Minimize", hasCmdShortcut: true),
+            WindowMenuEntry(title: "Bring All to Front"),
+            WindowMenuEntry(title: "", isSeparator: true),
+            WindowMenuEntry(title: "jync — launch.json", markChar: "✓"),
+            WindowMenuEntry(title: "teef — Dockerfile"),
+            WindowMenuEntry(title: "", isSeparator: true),
+            WindowMenuEntry(title: "Move All to DELL S2721HGF (2)")
+        ]
+        XCTAssertEqual(
+            MacDeckManager.extractWindowTitlesFromMenuItems(ideMenu),
+            ["jync — launch.json", "teef — Dockerfile"]
+        )
+
+        // Title matching across Chrome suffixes & ellipsis truncation
+        XCTAssertTrue(MacDeckManager.windowTitlesMatch(
+            "(21) GTA 6 First Major Update - YouTube - Audio playing - Google Chrome - Ashim",
+            "(21) GTA 6 First Major Update - YouTube"
+        ))
+        XCTAssertTrue(MacDeckManager.windowTitlesMatch(
+            "(21) GTA 6 First Major Update - All Big Changes - YouTube",
+            "(21) GTA 6 First Major…YouTube"
+        ))
+        XCTAssertFalse(MacDeckManager.windowTitlesMatch("jync — launch.json", "teef — Dockerfile"))
     }
 }
