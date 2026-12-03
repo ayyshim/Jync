@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Surface
 import android.view.TextureView
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,14 +36,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -95,6 +95,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -143,6 +146,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        applyImmersiveFullScreen()
         JyncForegroundService.start(this)
 
         setContent {
@@ -150,6 +154,27 @@ class MainActivity : ComponentActivity() {
                 JyncCompanionApp()
             }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveFullScreen()
+        }
+    }
+
+    private fun applyImmersiveFullScreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 }
 
@@ -193,36 +218,45 @@ private fun JyncCompanionApp() {
         )
 
         if (isLandscape) {
-            // Landscape: Slim 62dp Frosted Left Rail + Full-Height Content (maximizes 70/30 Trackpad + Deck)
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                FrostedLandscapeNavRail(
-                    selected = selectedTab,
-                    onSelect = { selectedTabIndex = it.index }
-                )
-
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    TabStageContent(
-                        selectedTab = selectedTab,
-                        isConnected = isConnected,
-                        peerName = peerName,
-                        screenConsent = screenConsent,
-                        screenStreaming = screenStreaming,
-                        cameraState = cameraState
+            if (selectedTab == CompanionTab.PAD) {
+                // Landscape Trackpad: hide side rail completely for 100% full-screen 70/30 Trackpad + Deck
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .displayCutoutPadding()
+                ) {
+                    MacTrackpadScreen()
+                }
+            } else {
+                // Other Landscape tabs keep the slim frosted left rail
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .displayCutoutPadding()
+                ) {
+                    FrostedLandscapeNavRail(
+                        selected = selectedTab,
+                        onSelect = { selectedTabIndex = it.index }
                     )
+
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        TabStageContent(
+                            selectedTab = selectedTab,
+                            isConnected = isConnected,
+                            peerName = peerName,
+                            screenConsent = screenConsent,
+                            screenStreaming = screenStreaming,
+                            cameraState = cameraState
+                        )
+                    }
                 }
             }
         } else {
-            // Portrait: Airy Full-Bleed Content + Frosted Bottom Bar
+            // Portrait: Immersive full-screen content + Frosted Bottom Bar
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .displayCutoutPadding()
             ) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     TabStageContent(

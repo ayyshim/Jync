@@ -123,45 +123,48 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     }
 
     if (isLandscape) {
-        // Landscape Mode: 70% Trackpad (left) + 30% Scrollable 3-column Deck Grid (right)
+        // Landscape Mode: Full-screen 70% Trackpad (no title, bigger Spaces strip!) + 30% 3-column Deck
         Row(
             modifier = modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Column(
                 modifier = Modifier
                     .weight(0.70f)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Trackpad",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = lastGestureLabel,
-                            color = Color(0xFF5EEAD4),
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                // Enlarged Top Spaces & Mission Control Gesture Strip taking the former title space
+                SpacesGestureStrip(
+                    haptics = haptics,
+                    heightDp = 52,
+                    statusBadge = lastGestureLabel,
+                    onGestureLabel = { lastGestureLabel = it }
+                )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    MultiTouchTrackpadSurface(
+                        threeFingerMode = threeFingerMode,
+                        enableHoldForDeck = false,
+                        haptics = haptics,
+                        onGestureLabel = { lastGestureLabel = it },
+                        onHoldForDeckTriggered = {},
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Unobtrusive bottom-right quick click/mode pills inside the pad corner
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                    ) {
                         GlassActionPill(
                             label = threeFingerMode.label,
                             selected = threeFingerMode != ThreeFingerMode.OFF,
@@ -185,27 +188,9 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         )
                     }
                 }
-
-                // Conflict-free 1-finger Spaces & Mission Control Gesture Strip
-                SpacesGestureStrip(
-                    haptics = haptics,
-                    compact = true,
-                    onGestureLabel = { lastGestureLabel = it }
-                )
-
-                MultiTouchTrackpadSurface(
-                    threeFingerMode = threeFingerMode,
-                    enableHoldForDeck = false,
-                    haptics = haptics,
-                    onGestureLabel = { lastGestureLabel = it },
-                    onHoldForDeckTriggered = {},
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
             }
 
-            // 30% Right-Hand Scrollable 3-Per-Row Deck Rail
+            // 30% Right-Hand Scrollable 3-Per-Row Smart Deck Rail
             Column(
                 modifier = Modifier
                     .weight(0.30f)
@@ -227,7 +212,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    DeckStateLegend(compact = true, modifier = Modifier.width(96.dp))
+                    DeckStateLegend(compact = true)
                 }
 
                 if (deckApps.isEmpty()) {
@@ -236,14 +221,20 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     DeckIconGrid(
                         apps = deckApps,
                         compact = true,
-                        onTap = { app ->
-                            haptics.click()
-                            lastGestureLabel = DeckStore.performPrimaryTap(app)
+                        haptics = haptics,
+                        onSmartTap = { app ->
+                            lastGestureLabel = DeckStore.performSmartTap(app)
+                        },
+                        onSwipeDown = { app ->
+                            val msg = DeckStore.performSwipeDownMinimize(app)
+                            if (msg.isNotEmpty()) lastGestureLabel = msg
+                        },
+                        onSwipeUp = { app ->
+                            lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
                         },
                         onLongPress = { app ->
-                            haptics.dragStart()
                             if (app.isRunning) actionTarget = app
-                            else lastGestureLabel = DeckStore.performPrimaryTap(app)
+                            else lastGestureLabel = DeckStore.performSmartTap(app)
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -299,7 +290,8 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             // Conflict-free 1-finger Spaces & Mission Control Gesture Strip (never triggers 3F screenshot!)
             SpacesGestureStrip(
                 haptics = haptics,
-                compact = false,
+                heightDp = 40,
+                statusBadge = null,
                 onGestureLabel = { lastGestureLabel = it }
             )
 
@@ -382,14 +374,20 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             DeckIconGrid(
                                 apps = deckApps,
                                 compact = false,
-                                onTap = { app ->
-                                    haptics.click()
-                                    lastGestureLabel = DeckStore.performPrimaryTap(app)
+                                haptics = haptics,
+                                onSmartTap = { app ->
+                                    lastGestureLabel = DeckStore.performSmartTap(app)
+                                },
+                                onSwipeDown = { app ->
+                                    val msg = DeckStore.performSwipeDownMinimize(app)
+                                    if (msg.isNotEmpty()) lastGestureLabel = msg
+                                },
+                                onSwipeUp = { app ->
+                                    lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
                                 },
                                 onLongPress = { app ->
-                                    haptics.dragStart()
                                     if (app.isRunning) actionTarget = app
-                                    else lastGestureLabel = DeckStore.performPrimaryTap(app)
+                                    else lastGestureLabel = DeckStore.performSmartTap(app)
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -553,17 +551,22 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
 @Composable
 private fun SpacesGestureStrip(
     haptics: TrackpadHaptics,
-    compact: Boolean,
+    heightDp: Int,
+    statusBadge: String?,
     onGestureLabel: (String) -> Unit
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (compact) 30.dp else 36.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color(0x335EEAD4), RoundedCornerShape(14.dp))
+            .height(heightDp.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.horizontalGradient(
+                    listOf(Color(0x1E14B8A6), Color(0x1838BDF8), Color(0x1E14B8A6))
+                )
+            )
+            .border(1.dp, Color(0x405EEAD4), RoundedCornerShape(16.dp))
             .systemGestureExclusion()
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -586,27 +589,27 @@ private fun SpacesGestureStrip(
                                 val dx = pt.position.x - startPos.x
                                 val dy = pt.position.y - startPos.y
                                 val hThreshold = 68f
-                                val vThreshold = 30f
+                                val vThreshold = 26f
 
                                 if (abs(dx) > hThreshold && abs(dx) > abs(dy)) {
                                     triggered = true
                                     haptics.gestureConfirm()
                                     if (dx < 0) {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
-                                        onGestureLabel("Swipe Left → Next Space")
+                                        onGestureLabel("Next Space →")
                                     } else {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_LEFT)
-                                        onGestureLabel("Swipe Right → Previous Space")
+                                        onGestureLabel("← Previous Space")
                                     }
                                 } else if (abs(dy) > vThreshold && abs(dy) > abs(dx)) {
                                     triggered = true
                                     haptics.gestureConfirm()
                                     if (dy < 0) {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
-                                        onGestureLabel("Swipe Up → Mission Control")
+                                        onGestureLabel("Mission Control")
                                     } else {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_APP_EXPOSE)
-                                        onGestureLabel("Swipe Down → App Exposé")
+                                        onGestureLabel("App Exposé")
                                     }
                                 }
                             }
@@ -624,23 +627,39 @@ private fun SpacesGestureStrip(
                 }
             }
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 12.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Swipe,
-                contentDescription = null,
-                tint = Color(0xFF5EEAD4).copy(alpha = 0.85f),
-                modifier = Modifier.size(if (compact) 13.dp else 15.dp)
-            )
-            Text(
-                text = "Swipe ◀ ▶ Spaces  ·  Tap / ▲ Mission Control  ·  ▼ Exposé",
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = if (compact) 10.sp else 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Swipe,
+                    contentDescription = null,
+                    tint = Color(0xFF5EEAD4),
+                    modifier = Modifier.size(if (heightDp >= 48) 17.dp else 15.dp)
+                )
+                Text(
+                    text = "◀ ▶ Spaces   ·   ▲ / Tap Mission Control   ·   ▼ Exposé",
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = if (heightDp >= 48) 12.5.sp else 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            if (!statusBadge.isNullOrBlank() && heightDp >= 48) {
+                Text(
+                    text = statusBadge,
+                    color = Color(0xFF5EEAD4).copy(alpha = 0.85f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

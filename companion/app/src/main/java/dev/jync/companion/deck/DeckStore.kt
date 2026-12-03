@@ -20,11 +20,14 @@ data class DeckApp(
     val isMinimized: Boolean,
     val isFullscreen: Boolean,
     val isFrontmost: Boolean,
+    val displayIndex: Int? = null,
+    val displayCount: Int = 1,
+    val isOnOtherSpace: Boolean = false,
     val iconBitmap: ImageBitmap?
 )
 
 /**
- * Live state store for Mac Deck apps synced from macOS Control Center over `CH_CONTROL` (`0x40`).
+ * Live state store for monitor- & Space-aware Mac Deck apps synced over `CH_CONTROL` (`0x40`).
  */
 object DeckStore {
     private const val TAG = "JyncDeckStore"
@@ -47,6 +50,13 @@ object DeckStore {
             val isMinimized = obj.optBoolean("isMinimized", false)
             val isFullscreen = obj.optBoolean("isFullscreen", false)
             val isFrontmost = obj.optBoolean("isFrontmost", false)
+            val displayIndex = if (obj.has("displayIndex") && !obj.isNull("displayIndex")) {
+                obj.optInt("displayIndex").takeIf { it > 0 }
+            } else {
+                null
+            }
+            val displayCount = obj.optInt("displayCount", 1).coerceAtLeast(1)
+            val isOnOtherSpace = obj.optBoolean("isOnOtherSpace", false)
 
             var bitmap = iconCache[bundleId]
             if (bitmap == null) {
@@ -67,6 +77,9 @@ object DeckStore {
                     isMinimized = isMinimized,
                     isFullscreen = isFullscreen,
                     isFrontmost = isFrontmost,
+                    displayIndex = displayIndex,
+                    displayCount = displayCount,
+                    isOnOtherSpace = isOnOtherSpace,
                     iconBitmap = bitmap
                 )
             )
@@ -78,7 +91,14 @@ object DeckStore {
         val current = _apps.value
         if (current.isEmpty()) return
         _apps.value = current.map {
-            it.copy(isRunning = false, isMinimized = false, isFullscreen = false, isFrontmost = false)
+            it.copy(
+                isRunning = false,
+                isMinimized = false,
+                isFullscreen = false,
+                isFrontmost = false,
+                displayIndex = null,
+                isOnOtherSpace = false
+            )
         }
     }
 
@@ -94,26 +114,43 @@ object DeckStore {
     }
 
     /**
-     * Primary tap behavior:
-     * - Closed (greyscale): launch on Mac
-     * - Minimized (orange border): restore/focus on Mac
-     * - Opened (green border): toggle fullscreen on Mac
+     * Authoritative Smart Tap evaluated on macOS:
+     * - Closed -> Launch
+     * - Minimized -> Restore & Focus on its display/Space
+     * - Open & Unfocused -> Switch to its Space/Monitor preserving Fullscreen state
+     * - Already Focused -> Toggle Fullscreen
      */
-    fun performPrimaryTap(app: DeckApp): String {
+    fun performSmartTap(app: DeckApp): String {
+        sendAction(app.bundleId, "smartTap")
         return when {
-            !app.isRunning -> {
-                sendAction(app.bundleId, "launch")
-                "Launching ${app.name}"
+            !app.isRunning -> "Launching ${app.name}"
+            app.isMinimized -> "Restoring ${app.name}"
+            !app.isFrontmost -> {
+                val suffix = buildString {
+                    if (app.isFullscreen) append(" · Fullscreen")
+                    if (app.displayCount > 1 && app.displayIndex != null) append(" · D${app.displayIndex}")
+                }
+                "Switched to ${app.name}$suffix"
             }
-            app.isMinimized -> {
-                sendAction(app.bundleId, "focus")
-                "Restored ${app.name}"
-            }
-            else -> {
-                sendAction(app.bundleId, "toggleFullscreen")
-                if (app.isFullscreen) "Exiting fullscreen · ${app.name}" else "Fullscreen · ${app.name}"
-            }
+            else -> if (app.isFullscreen) "Exiting fullscreen · ${app.name}" else "Fullscreen · ${app.name}"
         }
+    }
+
+    /** Swipe Down on icon -> instant Minimize. */
+    fun performSwipeDownMinimize(app: DeckApp): String {
+        if (!app.isRunning) return ""
+        sendAction(app.bundleId, "minimize")
+        return "Minimized ${app.name}"
+    }
+
+    /** Swipe Up on icon -> instant Fullscreen toggle (or launch if closed). */
+    fun performSwipeUpFullscreen(app: DeckApp): String {
+        if (!app.isRunning) {
+            sendAction(app.bundleId, "launch")
+            return "Launching ${app.name}"
+        }
+        sendAction(app.bundleId, "toggleFullscreen")
+        return if (app.isFullscreen) "Exiting fullscreen · ${app.name}" else "Fullscreen · ${app.name}"
     }
 
     private fun decodeBase64Bitmap(base64: String): ImageBitmap? {
