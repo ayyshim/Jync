@@ -1,6 +1,11 @@
 package dev.jync.companion.trackpad
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
+import android.os.BatteryManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -22,6 +27,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +46,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Battery2Bar
+import androidx.compose.material.icons.rounded.Battery4Bar
+import androidx.compose.material.icons.rounded.Battery6Bar
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -53,6 +66,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -74,6 +88,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,6 +175,15 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     }
 
     if (isLandscape) {
+        val battery = rememberBatteryTelemetry()
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val cutoutInsets = WindowInsets.displayCutout
+        val leftCutoutDp = with(density) { cutoutInsets.getLeft(density, layoutDirection).toDp() }
+        val rightCutoutDp = with(density) { cutoutInsets.getRight(density, layoutDirection).toDp() }
+        val hasLeftCutout = leftCutoutDp >= 12.dp
+        val hasRightCutout = !hasLeftCutout && rightCutoutDp >= 12.dp
+
         // Landscape Mode: Smoothly toggles between 70% Trackpad / 30% Deck <-> 10% Strip / 90% Expanded Deck
         val deckWeight by animateFloatAsState(
             targetValue = if (isDeckExpanded) 0.90f else 0.30f,
@@ -170,9 +195,21 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
         Row(
             modifier = modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(
+                    start = if (hasLeftCutout) 4.dp else 8.dp,
+                    end = if (hasRightCutout) 4.dp else 8.dp,
+                    top = 6.dp,
+                    bottom = 6.dp
+                ),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (hasLeftCutout) {
+                CutoutBatteryStrip(
+                    battery = battery,
+                    stripWidth = leftCutoutDp.coerceAtLeast(38.dp)
+                )
+            }
+
             if (isDeckExpanded) {
                 // Collapsed 10% Trackpad return strip — tap or swipe right to return to 70/30!
                 Column(
@@ -218,6 +255,21 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    if (!hasLeftCutout && !hasRightCutout) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Icon(
+                            imageVector = batteryIconFor(battery),
+                            contentDescription = battery.stateLabel,
+                            tint = batteryAccentFor(battery),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${battery.percent}%",
+                            color = batteryAccentFor(battery),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             } else {
                 // 70% Trackpad side (no title, bigger Spaces strip, ping-health animated surface)
@@ -252,6 +304,16 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             onHoldForDeckTriggered = {},
                             modifier = Modifier.fillMaxSize()
                         )
+
+                        // Fallback battery pill when device has no landscape display cutout
+                        if (!hasLeftCutout && !hasRightCutout) {
+                            BatteryHealthPill(
+                                battery = battery,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(10.dp)
+                            )
+                        }
 
                         // Unobtrusive bottom-right quick click/mode pills inside the pad corner
                         Row(
@@ -306,7 +368,6 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Expand/Collapse 90% <-> 30% button (also swipe left on header to expand!)
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -362,6 +423,13 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+
+            if (hasRightCutout) {
+                CutoutBatteryStrip(
+                    battery = battery,
+                    stripWidth = rightCutoutDp.coerceAtLeast(38.dp)
+                )
             }
         }
     } else {
@@ -1288,6 +1356,229 @@ private fun pingStatusLabel(isConnected: Boolean, rttMs: Long): String = when {
     !isConnected -> "Offline"
     rttMs >= 0 -> "${rttMs} ms"
     else -> "ADB Tunnel"
+}
+
+private data class BatteryTelemetry(
+    val percent: Int = 100,
+    val isCharging: Boolean = false,
+    val isFull: Boolean = false,
+    val healthLabel: String = "Good",
+    val isHealthWarning: Boolean = false,
+    val tempC: Float = 0f
+) {
+    val stateLabel: String
+        get() = when {
+            isFull && isCharging -> "Charged"
+            isCharging -> "Charging"
+            else -> "On Battery"
+        }
+}
+
+@Composable
+private fun rememberBatteryTelemetry(): BatteryTelemetry {
+    val context = LocalContext.current
+    var state by remember { mutableStateOf(parseBatteryIntent(context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                state = parseBatteryIntent(intent)
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val sticky = context.registerReceiver(receiver, filter)
+        if (sticky != null) {
+            state = parseBatteryIntent(sticky)
+        }
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {}
+        }
+    }
+    return state
+}
+
+private fun parseBatteryIntent(intent: Intent?): BatteryTelemetry {
+    if (intent == null) return BatteryTelemetry()
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+    val percent = if (level >= 0) ((level * 100f) / scale).roundToInt().coerceIn(0, 100) else 100
+
+    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+    val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+    val isFull = status == BatteryManager.BATTERY_STATUS_FULL
+    val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
+
+    val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
+    val tempC = tempTenths / 10f
+
+    val health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_GOOD)
+    val (healthLabel, isWarning) = when (health) {
+        BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat" to true
+        BatteryManager.BATTERY_HEALTH_DEAD -> "Degraded" to true
+        BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Overvolt" to true
+        BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Fault" to true
+        BatteryManager.BATTERY_HEALTH_COLD -> "Cold" to true
+        else -> if (tempC >= 41f) "Warm" to true else "Good" to false
+    }
+
+    return BatteryTelemetry(
+        percent = percent,
+        isCharging = isCharging,
+        isFull = isFull,
+        healthLabel = healthLabel,
+        isHealthWarning = isWarning,
+        tempC = tempC
+    )
+}
+
+private fun batteryIconFor(b: BatteryTelemetry) = when {
+    b.isCharging && !b.isFull -> Icons.Rounded.BatteryChargingFull
+    b.isHealthWarning || b.percent <= 15 -> Icons.Rounded.BatteryAlert
+    b.percent >= 90 -> Icons.Rounded.BatteryFull
+    b.percent >= 65 -> Icons.Rounded.Battery6Bar
+    b.percent >= 35 -> Icons.Rounded.Battery4Bar
+    else -> Icons.Rounded.Battery2Bar
+}
+
+private fun batteryAccentFor(b: BatteryTelemetry): Color = when {
+    b.isHealthWarning || b.percent <= 15 -> Color(0xFFFB7185) // Coral-Red warning
+    b.percent <= 25 && !b.isCharging -> Color(0xFFFBBF24)     // Amber low
+    b.isCharging -> Color(0xFF34D399)                         // Emerald charging
+    else -> Color(0xFFE2E8F0)                                 // Clean crisp on-battery
+}
+
+@Composable
+private fun CutoutBatteryStrip(
+    battery: BatteryTelemetry,
+    stripWidth: androidx.compose.ui.unit.Dp
+) {
+    val accent = batteryAccentFor(battery)
+    val shortPower = when {
+        battery.isFull && battery.isCharging -> "FULL"
+        battery.isCharging -> "CHG"
+        else -> "BAT"
+    }
+
+    // Occupies the landscape camera-cutout edge cleanly:
+    // Top block sits above the center punch-hole; bottom block sits below it!
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .width(stripWidth)
+            .fillMaxHeight()
+            .padding(vertical = 8.dp, horizontal = 2.dp)
+    ) {
+        // Top half (above punch-hole): Battery icon + percentage + CHG/BAT badge
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0x55080E18))
+                .border(1.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                .padding(vertical = 8.dp, horizontal = 2.dp)
+        ) {
+            Icon(
+                imageVector = batteryIconFor(battery),
+                contentDescription = battery.stateLabel,
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "${battery.percent}%",
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text(
+                text = shortPower,
+                color = accent,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.4.sp,
+                maxLines = 1
+            )
+        }
+
+        // Open center gap intentionally left clear for the camera punch-hole
+
+        // Bottom half (below punch-hole): Battery health + temperature
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0x55080E18))
+                .border(
+                    1.dp,
+                    if (battery.isHealthWarning) Color(0x66FB7185) else Color.White.copy(alpha = 0.14f),
+                    RoundedCornerShape(12.dp)
+                )
+                .padding(vertical = 8.dp, horizontal = 2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (battery.isHealthWarning) Color(0xFFFB7185) else Color(0xFF34D399))
+            )
+            Text(
+                text = battery.healthLabel,
+                color = if (battery.isHealthWarning) Color(0xFFFB7185) else Color.White.copy(alpha = 0.88f),
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            if (battery.tempC > 0f) {
+                Text(
+                    text = "${battery.tempC.roundToInt()}°C",
+                    color = Color.White.copy(alpha = 0.58f),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryHealthPill(
+    battery: BatteryTelemetry,
+    modifier: Modifier = Modifier
+) {
+    val accent = batteryAccentFor(battery)
+    val tempSuffix = if (battery.tempC > 0f) " · ${battery.tempC.roundToInt()}°C" else ""
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0x66080E18))
+            .border(1.dp, accent.copy(alpha = 0.36f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Icon(
+            imageVector = batteryIconFor(battery),
+            contentDescription = battery.stateLabel,
+            tint = accent,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = "${battery.percent}% · ${battery.stateLabel} · ${battery.healthLabel}$tempSuffix",
+            color = Color.White.copy(alpha = 0.90f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
 }
 
 @Composable

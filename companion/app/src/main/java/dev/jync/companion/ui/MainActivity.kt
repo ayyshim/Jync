@@ -228,12 +228,9 @@ private fun JyncCompanionApp() {
 
         if (isLandscape) {
             if (selectedTab == CompanionTab.PAD) {
-                // Landscape Trackpad: hide side rail completely for 100% full-screen 70/30 Trackpad + Deck
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .displayCutoutPadding()
-                ) {
+                // Landscape Trackpad: 100% edge-to-edge (no side rail, no wasted cutout padding;
+                // battery health indicator uses the cutout strip cleanly above/below the camera hole)
+                Box(modifier = Modifier.fillMaxSize()) {
                     MacTrackpadScreen()
                 }
             } else {
