@@ -317,16 +317,18 @@ public final class ADBConnectionManager: ObservableObject {
 
     private func pollBackendStatusOnce() async {
         guard let snap = await backend.fetchStatus() else {
-            isBackendRunning = false
+            if isBackendRunning { isBackendRunning = false }
             return
         }
-        isBackendRunning = true
-        transportMode = snap.transportMode
-        backendRttMs = snap.rttMs >= 0 ? snap.rttMs : nil
+        if !isBackendRunning { isBackendRunning = true }
+        if transportMode != snap.transportMode { transportMode = snap.transportMode }
+        let nextRtt: Int? = snap.rttMs >= 0 ? snap.rttMs : nil
+        if backendRttMs != nextRtt { backendRttMs = nextRtt }
         if let dev = snap.activeDevice {
-            activeDevice = dev.toADBDevice()
+            let converted = dev.toADBDevice()
+            if activeDevice != converted { activeDevice = converted }
         }
-        lastLogMessage = snap.lastMessage
+        if lastLogMessage != snap.lastMessage { lastLogMessage = snap.lastMessage }
 
         let androidLinked = snap.adbConnected || snap.lanWsConnected || snap.lanUdpActive
         if androidLinked {

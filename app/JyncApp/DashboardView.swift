@@ -182,10 +182,11 @@ private struct LuminousAmbientBackdrop: View {
                         .scaleEffect(wingScale)
                         .offset(x: wingOffsetX(width: geo.size.width), y: -12)
                         .rotationEffect(.degrees(wingRotation))
-                        .blur(radius: wingPhase == .mid ? 4 : 24)
+                        .blur(radius: wingPhase == .mid ? 4 : 20)
                         .opacity(0.30)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .drawingGroup()
                 .allowsHitTesting(false)
             }
         }

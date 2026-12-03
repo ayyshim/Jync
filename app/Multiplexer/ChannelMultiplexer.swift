@@ -184,12 +184,26 @@ public final class ChannelMultiplexer: @unchecked Sendable {
     private func receiveWebSocketLoopLocked(_ conn: NWConnection) {
         conn.receiveMessage { [weak self] content, context, _, error in
             guard let self else { return }
-            if let data = content, !data.isEmpty {
-                var singleParser = WireFrameParser()
-                singleParser.append(data)
-                if let frames = try? singleParser.nextFrames() {
-                    for frame in frames {
-                        self.handlers[frame.channel]?(frame)
+            if let data = content, data.count >= WireFrame.headerSize {
+                // Zero-copy fast decode of single binary WireFrame per WS message
+                let s = data.startIndex
+                if data[s] == WireFrame.magic0,
+                   data[s + 1] == WireFrame.magic1,
+                   let ch = ChannelID(rawValue: data[s + 2]) {
+                    let opcode = data[s + 3]
+                    let length = (UInt32(data[s + 4]) << 24)
+                        | (UInt32(data[s + 5]) << 16)
+                        | (UInt32(data[s + 6]) << 8)
+                        | UInt32(data[s + 7])
+                    let seq = (UInt32(data[s + 8]) << 24)
+                        | (UInt32(data[s + 9]) << 16)
+                        | (UInt32(data[s + 10]) << 8)
+                        | UInt32(data[s + 11])
+                    let total = WireFrame.headerSize + Int(length)
+                    if total <= data.count {
+                        let payload = length > 0 ? data[(s + WireFrame.headerSize)..<(s + total)] : Data()
+                        let frame = WireFrame(channel: ch, type: opcode, sequence: seq, payload: Data(payload))
+                        self.handlers[ch]?(frame)
                     }
                 }
             }

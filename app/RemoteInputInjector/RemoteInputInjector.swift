@@ -16,17 +16,21 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     private let injectQueue = DispatchQueue(label: "dev.jync.remote-input", qos: .userInteractive)
     private let multiplexer: ChannelMultiplexer
     private var leftButtonDown = false
+    private var cachedBounds: CGRect = .zero
+    private var trackedCursor: CGPoint?
+    private var lastMoveTimestamp: TimeInterval = 0
     private var activeObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
 
     public init(multiplexer: ChannelMultiplexer) {
         self.multiplexer = multiplexer
         self.accessibilityGranted = Self.checkAccessibilityPermission(prompt: false)
+        self.cachedBounds = Self.computeDesktopBounds()
 
         multiplexer.register(channel: .input) { [weak self] frame in
             self?.handleInputFrame(frame)
         }
 
-        // Silently refresh permission whenever the user switches back from System Settings.
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -34,11 +38,26 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         ) { [weak self] _ in
             self?.refreshPermission(prompt: false)
         }
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            let updated = Self.computeDesktopBounds()
+            self?.injectQueue.async {
+                self?.cachedBounds = updated
+                self?.trackedCursor = nil
+            }
+        }
     }
 
     deinit {
         if let activeObserver {
             NotificationCenter.default.removeObserver(activeObserver)
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
         }
     }
 
@@ -113,7 +132,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         CGEvent(source: nil)?.location ?? CGPoint(x: 100, y: 100)
     }
 
-    private func desktopBounds() -> CGRect {
+    private static func computeDesktopBounds() -> CGRect {
         var displayCount: UInt32 = 0
         CGGetOnlineDisplayList(0, nil, &displayCount)
         guard displayCount > 0 else {
@@ -127,16 +146,25 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     }
 
     private func injectMouseMove(dx: Double, dy: Double) {
-        let current = currentCursorLocation()
-        let bounds = desktopBounds()
-        // Smooth macOS-like acceleration curve: precise at low speed, sweeping at high speed.
+        let now = CFAbsoluteTimeGetCurrent()
+        // Sync cursor from WindowServer only after idle (>100ms) so consecutive moves skip CGEvent IPC
+        let current: CGPoint
+        if let tracked = trackedCursor, (now - lastMoveTimestamp) < 0.10 {
+            current = tracked
+        } else {
+            current = currentCursorLocation()
+        }
+        lastMoveTimestamp = now
+
+        let bounds = cachedBounds.isEmpty ? Self.computeDesktopBounds() : cachedBounds
         let speed = hypot(dx, dy)
-        let accel = 1.0 + min(speed / 18.0, 2.2)
+        let accel = 1.0 + min(speed / 16.0, 2.4)
         let scaledX = dx * pointerSensitivity * accel
         let scaledY = dy * pointerSensitivity * accel
         let nextX = max(bounds.minX, min(bounds.maxX - 1, current.x + scaledX))
         let nextY = max(bounds.minY, min(bounds.maxY - 1, current.y + scaledY))
         let target = CGPoint(x: nextX, y: nextY)
+        trackedCursor = target
 
         let eventType: CGEventType = leftButtonDown ? .leftMouseDragged : .mouseMoved
         guard let event = CGEvent(

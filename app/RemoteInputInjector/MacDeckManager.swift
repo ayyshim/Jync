@@ -63,6 +63,8 @@ public final class MacDeckManager: ObservableObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var activeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
+    private var isProbingInBackground = false
+    private let probeQueue = DispatchQueue(label: "dev.jync.deck-probe", qos: .utility)
 
     public init(multiplexer: ChannelMultiplexer) {
         self.multiplexer = multiplexer
@@ -252,7 +254,8 @@ public final class MacDeckManager: ObservableObject {
         // 3. Running & NOT currently focused -> switch to its Space/Monitor & focus ONLY
         //    (strictly preserves fullscreen or windowed state!)
         if frontmostBundleId != bundleId {
-            await focusApplicationPreservingFullscreen(bundleId: bundleId, running: running)
+            let hasWindow = placement?.hasStandardLayerWindow == true || !standardWindows(for: running.processIdentifier).isEmpty
+            await focusApplicationPreservingFullscreen(bundleId: bundleId, running: running, hasOpenWindow: hasWindow)
             return
         }
 
@@ -283,7 +286,11 @@ public final class MacDeckManager: ObservableObject {
 
     /// Brings an already-running app to the front and lets macOS swoosh to its existing Space
     /// (including a Fullscreen Space on any connected monitor) WITHOUT modifying its fullscreen state.
-    private func focusApplicationPreservingFullscreen(bundleId: String, running: NSRunningApplication) async {
+    private func focusApplicationPreservingFullscreen(
+        bundleId: String,
+        running: NSRunningApplication,
+        hasOpenWindow: Bool = true
+    ) async {
         running.unhide()
         if #available(macOS 14.0, *) {
             NSApp.yieldActivation(to: running)
@@ -292,9 +299,9 @@ public final class MacDeckManager: ObservableObject {
             running.activate(options: [.activateIgnoringOtherApps])
         }
 
-        // `NSWorkspace.openApplication` triggers macOS's Dock-equivalent Space switch across monitors
-        // and reopens a window only if the app has zero open windows — without exiting fullscreen.
-        if let url = running.bundleURL ?? appURL(for: bundleId) {
+        // Only invoke slower LaunchServices `openApplication` when the app has zero open windows
+        // (so apps like Finder/Safari/Chrome open a fresh window without adding latency to normal focus switches).
+        if !hasOpenWindow, let url = running.bundleURL ?? appURL(for: bundleId) {
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true
             cfg.hides = false
@@ -537,92 +544,164 @@ public final class MacDeckManager: ObservableObject {
     }
 
     private func rebuildDeckItems(broadcast: Bool, forceBroadcast: Bool) {
-        let runningApps = NSWorkspace.shared.runningApplications
-        var runningByBundle: [String: NSRunningApplication] = [:]
-        for app in runningApps {
-            if let bid = app.bundleIdentifier {
-                runningByBundle[bid] = app
-            }
-        }
+        if isProbingInBackground && !forceBroadcast { return }
+        isProbingInBackground = true
+
+        // Snapshot cheap AppKit metadata on MainActor, then run ALL AXUIElement & CGWindowList IPC off MainActor!
+        let allowed = allowedBundleIDs
         let frontmostID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let placements = windowPlacementByPID()
-        let displayCount = max(1, NSScreen.screens.count)
+        let screens = orderedScreens().map(\.frame)
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let displayCount = max(1, screens.count)
 
-        var items: [DeckAppItem] = []
-        var signatures: [DeckStateSignature] = []
+        struct RunningSnap: Sendable {
+            let bundleId: String
+            let pid: pid_t
+            let isHidden: Bool
+        }
+        var runningByBundle: [String: RunningSnap] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            if let bid = app.bundleIdentifier {
+                runningByBundle[bid] = RunningSnap(bundleId: bid, pid: app.processIdentifier, isHidden: app.isHidden)
+            }
+        }
+        let knownFS = lastKnownFullscreen
+        let knownDisp = lastKnownDisplayIndex
 
-        for bundleId in allowedBundleIDs {
-            guard let url = appURL(for: bundleId) else { continue }
-            let name = installedApps.first(where: { $0.bundleId == bundleId })?.name
-                ?? url.deletingPathExtension().lastPathComponent
-            let shouldIncludeIcon = !sentIconBundleIDs.contains(bundleId)
-            let icon = shouldIncludeIcon ? cachedPngIcon(bundleId: bundleId, appURL: url) : nil
-            let runningApp = runningByBundle[bundleId]
-            let isRunning = (runningApp != nil)
+        struct ProbedAppState: Sendable {
+            let bundleId: String
+            let isRunning: Bool
+            let isMinimized: Bool
+            let isFullscreen: Bool
+            let isFrontmost: Bool
+            let displayIndex: Int?
+            let isOnOtherSpace: Bool
+        }
 
-            let placement = runningApp.flatMap { placements[$0.processIdentifier] }
-            let isMinimized = runningApp.map { isApplicationMinimized($0, placement: placement) } ?? false
-            let isFullscreen = runningApp.map {
-                isApplicationFullscreen(pid: $0.processIdentifier, bundleId: bundleId, placement: placement)
-            } ?? false
-            let isFrontmost = (frontmostID == bundleId) && !isMinimized
+        probeQueue.async { [weak self] in
+            let placements = Self.probeWindowPlacementByPID(screenFrames: screens, primaryHeight: primaryHeight)
+            var probed: [ProbedAppState] = []
+            probed.reserveCapacity(allowed.count)
 
-            var displayIndex: Int? = nil
-            if isRunning {
-                displayIndex = placement?.displayIndex ?? lastKnownDisplayIndex[bundleId]
-                if let displayIndex {
-                    lastKnownDisplayIndex[bundleId] = displayIndex
+            for bundleId in allowed {
+                guard let run = runningByBundle[bundleId] else {
+                    probed.append(ProbedAppState(
+                        bundleId: bundleId,
+                        isRunning: false,
+                        isMinimized: false,
+                        isFullscreen: false,
+                        isFrontmost: false,
+                        displayIndex: nil,
+                        isOnOtherSpace: false
+                    ))
+                    continue
                 }
-            } else {
-                lastKnownFullscreen.removeValue(forKey: bundleId)
-                lastKnownDisplayIndex.removeValue(forKey: bundleId)
-            }
 
-            let isOnOtherSpace = isRunning && !isMinimized && !isFrontmost && (placement?.isOnOtherSpace ?? false)
+                let placement = placements[run.pid]
+                let axWins = Self.probeStandardWindows(for: run.pid)
 
-            signatures.append(
-                DeckStateSignature(
+                let isMinimized: Bool = {
+                    if run.isHidden { return true }
+                    if !axWins.isEmpty {
+                        let allMin = axWins.allSatisfy { Self.probeIsWindowMinimized($0) }
+                        if allMin {
+                            return placement?.looksFullscreenByBounds != true
+                        }
+                        return false
+                    }
+                    return false
+                }()
+
+                let isFullscreen: Bool = {
+                    if !axWins.isEmpty {
+                        return axWins.contains(where: { Self.probeIsWindowFullscreen($0) })
+                    }
+                    if placement?.looksFullscreenByBounds == true {
+                        return true
+                    }
+                    return knownFS[bundleId] ?? false
+                }()
+
+                let isFrontmost = (frontmostID == bundleId) && !isMinimized
+                let displayIndex = placement?.displayIndex ?? knownDisp[bundleId]
+                let isOnOtherSpace = !isMinimized && !isFrontmost && (placement?.isOnOtherSpace ?? false)
+
+                probed.append(ProbedAppState(
                     bundleId: bundleId,
-                    isRunning: isRunning,
+                    isRunning: true,
                     isMinimized: isMinimized,
                     isFullscreen: isFullscreen,
                     isFrontmost: isFrontmost,
                     displayIndex: displayIndex,
-                    displayCount: displayCount,
                     isOnOtherSpace: isOnOtherSpace
-                )
-            )
-            items.append(
-                DeckAppItem(
-                    bundleId: bundleId,
-                    name: name,
-                    isRunning: isRunning,
-                    isMinimized: isMinimized,
-                    isFullscreen: isFullscreen,
-                    isFrontmost: isFrontmost,
-                    displayIndex: displayIndex,
-                    displayCount: displayCount,
-                    isOnOtherSpace: isOnOtherSpace,
-                    iconPngBase64: icon
-                )
-            )
-        }
-
-        let changed = (signatures != lastSignature)
-        lastSignature = signatures
-        if changed || deckItems.count != items.count {
-            deckItems = items
-        }
-
-        if broadcast && (forceBroadcast || changed) {
-            for item in items where item.iconPngBase64 != nil {
-                sentIconBundleIDs.insert(item.bundleId)
+                ))
             }
-            multiplexer.sendJSON(
-                DeckStateMessage(apps: items),
-                channel: .control,
-                type: ControlOpcode.deckState.rawValue
-            )
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isProbingInBackground = false
+
+                var items: [DeckAppItem] = []
+                var signatures: [DeckStateSignature] = []
+
+                for p in probed {
+                    guard let url = self.appURL(for: p.bundleId) else { continue }
+                    let name = self.installedApps.first(where: { $0.bundleId == p.bundleId })?.name
+                        ?? url.deletingPathExtension().lastPathComponent
+                    let shouldIncludeIcon = !self.sentIconBundleIDs.contains(p.bundleId)
+                    let icon = shouldIncludeIcon ? self.cachedPngIcon(bundleId: p.bundleId, appURL: url) : nil
+
+                    if p.isRunning {
+                        self.lastKnownFullscreen[p.bundleId] = p.isFullscreen
+                        if let dIdx = p.displayIndex {
+                            self.lastKnownDisplayIndex[p.bundleId] = dIdx
+                        }
+                    } else {
+                        self.lastKnownFullscreen.removeValue(forKey: p.bundleId)
+                        self.lastKnownDisplayIndex.removeValue(forKey: p.bundleId)
+                    }
+
+                    signatures.append(DeckStateSignature(
+                        bundleId: p.bundleId,
+                        isRunning: p.isRunning,
+                        isMinimized: p.isMinimized,
+                        isFullscreen: p.isFullscreen,
+                        isFrontmost: p.isFrontmost,
+                        displayIndex: p.displayIndex,
+                        displayCount: displayCount,
+                        isOnOtherSpace: p.isOnOtherSpace
+                    ))
+                    items.append(DeckAppItem(
+                        bundleId: p.bundleId,
+                        name: name,
+                        isRunning: p.isRunning,
+                        isMinimized: p.isMinimized,
+                        isFullscreen: p.isFullscreen,
+                        isFrontmost: p.isFrontmost,
+                        displayIndex: p.displayIndex,
+                        displayCount: displayCount,
+                        isOnOtherSpace: p.isOnOtherSpace,
+                        iconPngBase64: icon
+                    ))
+                }
+
+                let changed = (signatures != self.lastSignature)
+                self.lastSignature = signatures
+                if changed || self.deckItems.count != items.count {
+                    self.deckItems = items
+                }
+
+                if broadcast && (forceBroadcast || changed) {
+                    for item in items where item.iconPngBase64 != nil {
+                        self.sentIconBundleIDs.insert(item.bundleId)
+                    }
+                    self.multiplexer.sendJSON(
+                        DeckStateMessage(apps: items),
+                        channel: .control,
+                        type: ControlOpcode.deckState.rawValue
+                    )
+                }
+            }
         }
     }
 
@@ -658,7 +737,7 @@ public final class MacDeckManager: ObservableObject {
 
     private func startStateWatcher() {
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.allowedBundleIDs.isEmpty else { return }
                 let trusted = AXIsProcessTrusted()
@@ -696,6 +775,102 @@ public final class MacDeckManager: ObservableObject {
         let b64 = png.base64EncodedString()
         iconCache[bundleId] = b64
         return b64
+    }
+
+    // MARK: - Background-Safe Nonisolated Probes
+
+    private nonisolated static func probeWindowPlacementByPID(
+        screenFrames: [CGRect],
+        primaryHeight: CGFloat
+    ) -> [pid_t: WindowPlacementSnapshot] {
+        guard primaryHeight > 0,
+              let rawList = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return [:]
+        }
+
+        var result: [pid_t: (score: CGFloat, snapshot: WindowPlacementSnapshot)] = [:]
+        for info in rawList {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pidInt = info[kCGWindowOwnerPID as String] as? Int32,
+                  let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+            guard cgRect.width >= 120, cgRect.height >= 120 else { continue }
+
+            let isOnscreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            let cocoaCenter = CGPoint(x: cgRect.midX, y: primaryHeight - cgRect.midY)
+
+            var matchedDisplayIndex: Int?
+            var matchedFrame: CGRect?
+            for (idx, frame) in screenFrames.enumerated() {
+                if frame.contains(cocoaCenter) {
+                    matchedDisplayIndex = idx + 1
+                    matchedFrame = frame
+                    break
+                }
+            }
+            if matchedDisplayIndex == nil, let nearest = screenFrames.enumerated().min(by: {
+                hypot($0.element.midX - cocoaCenter.x, $0.element.midY - cocoaCenter.y) <
+                hypot($1.element.midX - cocoaCenter.x, $1.element.midY - cocoaCenter.y)
+            }) {
+                matchedDisplayIndex = nearest.offset + 1
+                matchedFrame = nearest.element
+            }
+
+            let looksFS: Bool = {
+                guard let frame = matchedFrame else { return false }
+                return abs(cgRect.width - frame.width) <= 4 && abs(cgRect.height - frame.height) <= 4
+            }()
+
+            let area = cgRect.width * cgRect.height
+            let score = area + (isOnscreen ? 10_000_000 : 0) + (looksFS ? 5_000_000 : 0)
+            let snap = WindowPlacementSnapshot(
+                displayIndex: matchedDisplayIndex,
+                isOnOtherSpace: !isOnscreen,
+                looksFullscreenByBounds: looksFS,
+                hasStandardLayerWindow: true
+            )
+            if let existing = result[pidInt] {
+                if score > existing.score { result[pidInt] = (score, snap) }
+            } else {
+                result[pidInt] = (score, snap)
+            }
+        }
+        return result.mapValues(\.snapshot)
+    }
+
+    private nonisolated static func probeStandardWindows(for pid: pid_t) -> [AXUIElement] {
+        let appElement = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success,
+              let allWindows = value as? [AXUIElement] else {
+            return []
+        }
+        let standard = allWindows.filter { win in
+            var subroleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+               let subrole = subroleRef as? String {
+                if subrole == (kAXStandardWindowSubrole as String) { return true }
+                if subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXFloatingWindow" {
+                    return false
+                }
+            }
+            return true
+        }
+        return standard.isEmpty ? allWindows : standard
+    }
+
+    private nonisolated static func probeIsWindowMinimized(_ win: AXUIElement) -> Bool {
+        var minimizedRef: CFTypeRef?
+        let ok = AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minimizedRef) == .success
+        return ok && (minimizedRef as? Bool == true)
+    }
+
+    private nonisolated static func probeIsWindowFullscreen(_ win: AXUIElement) -> Bool {
+        var fsRef: CFTypeRef?
+        let ok = AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &fsRef) == .success
+        return ok && (fsRef as? Bool == true)
     }
 
     // MARK: - Accessibility Window Introspection & Helpers
