@@ -166,6 +166,9 @@ object DeckStore {
 
     fun performSmartTap(app: DeckApp): String {
         sendAction(app.bundleId, "smartTap")
+        if (app.isRunning && (app.isMinimized || !app.isFrontmost)) {
+            applyOptimisticFocus(app.bundleId, app.windows.firstOrNull()?.windowId)
+        }
         return when {
             !app.isRunning -> "Launching ${app.name}"
             app.isMinimized -> "Restoring ${app.name}"
@@ -188,6 +191,9 @@ object DeckStore {
             pid = window.pid,
             windowTitle = window.title
         )
+        if (window.isMinimized || !window.isFocused) {
+            applyOptimisticFocus(app.bundleId, window.windowId)
+        }
         return when {
             window.isMinimized -> "Restored · ${window.title}"
             !window.isFocused -> "Focused · ${window.title}"
@@ -203,12 +209,28 @@ object DeckStore {
             pid = window.pid,
             windowTitle = window.title
         )
+        if (action == "focus") {
+            applyOptimisticFocus(app.bundleId, window.windowId)
+        }
         return "$label · ${window.title}"
     }
 
     fun performSwipeDownMinimize(app: DeckApp): String {
         if (!app.isRunning) return ""
         sendAction(app.bundleId, "minimize")
+        if (app.windows.size <= 1) {
+            _apps.value = _apps.value.map { item ->
+                if (item.bundleId == app.bundleId) {
+                    item.copy(
+                        isFrontmost = false,
+                        isMinimized = true,
+                        windows = item.windows.map { it.copy(isFocused = false, isMinimized = true) }
+                    )
+                } else {
+                    item
+                }
+            }
+        }
         return "Minimized ${app.name}"
     }
 
@@ -225,6 +247,9 @@ object DeckStore {
         if (!app.isRunning || app.displayCount <= 1) return ""
         sendAction(app.bundleId, "moveToLeftDisplay")
         val target = app.displayIndex?.let { (it - 1).coerceAtLeast(1) }
+        if (target != null) {
+            applyOptimisticDisplayMove(app.bundleId, target)
+        }
         return if (target != null) "Moved ${app.name} → Display $target" else "Moved ${app.name} left"
     }
 
@@ -232,7 +257,51 @@ object DeckStore {
         if (!app.isRunning || app.displayCount <= 1) return ""
         sendAction(app.bundleId, "moveToRightDisplay")
         val target = app.displayIndex?.let { (it + 1).coerceAtMost(app.displayCount) }
+        if (target != null) {
+            applyOptimisticDisplayMove(app.bundleId, target)
+        }
         return if (target != null) "Moved ${app.name} → Display $target" else "Moved ${app.name} right"
+    }
+
+    private fun applyOptimisticFocus(bundleId: String, windowId: Long?) {
+        _apps.value = _apps.value.map { item ->
+            if (item.bundleId == bundleId) {
+                val updatedWins = item.windows.map { w ->
+                    val target = (windowId != null && w.windowId == windowId) || (windowId == null && w == item.windows.firstOrNull())
+                    if (target) w.copy(isFocused = true, isMinimized = false, isOnOtherSpace = false)
+                    else w.copy(isFocused = false)
+                }
+                item.copy(
+                    isFrontmost = true,
+                    isMinimized = false,
+                    isOnOtherSpace = false,
+                    windows = updatedWins
+                )
+            } else if (item.isFrontmost || item.windows.any { it.isFocused }) {
+                item.copy(
+                    isFrontmost = false,
+                    windows = item.windows.map { if (it.isFocused) it.copy(isFocused = false) else it }
+                )
+            } else {
+                item
+            }
+        }
+    }
+
+    private fun applyOptimisticDisplayMove(bundleId: String, targetDisplay: Int) {
+        _apps.value = _apps.value.map { item ->
+            if (item.bundleId == bundleId) {
+                item.copy(
+                    isFrontmost = true,
+                    isMinimized = false,
+                    displayIndex = targetDisplay
+                )
+            } else if (item.isFrontmost) {
+                item.copy(isFrontmost = false)
+            } else {
+                item
+            }
+        }
     }
 
     private fun decodeBase64Bitmap(base64: String): ImageBitmap? {

@@ -46,12 +46,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -319,18 +322,33 @@ private fun DeckAppTile(
     onLongPress: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val currentApp by rememberUpdatedState(app)
+    val currentOnSmartTap by rememberUpdatedState(onSmartTap)
+    val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+
     var rawDragX by remember { mutableFloatStateOf(0f) }
     var rawDragY by remember { mutableFloatStateOf(0f) }
+    var isPressed by remember { mutableStateOf(false) }
     var activeSwipeDir by remember { mutableStateOf(TileSwipeDir.NONE) }
 
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && activeSwipeDir == TileSwipeDir.NONE) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 820f),
+        label = "deckTilePressScale"
+    )
     val animatedOffsetX by animateFloatAsState(
         targetValue = rawDragX,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
         label = "deckTileSwipeX"
     )
     val animatedOffsetY by animateFloatAsState(
         targetValue = rawDragY,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
         label = "deckTileSwipeY"
     )
 
@@ -353,6 +371,7 @@ private fun DeckAppTile(
         activeSwipeDir == TileSwipeDir.DOWN -> DeckMinimizedOrange.copy(alpha = 0.24f)
         activeSwipeDir == TileSwipeDir.UP -> DeckFocusedCyan.copy(alpha = 0.24f)
         activeSwipeDir == TileSwipeDir.LEFT || activeSwipeDir == TileSwipeDir.RIGHT -> displayMovePurple.copy(alpha = 0.24f)
+        isPressed -> Color.White.copy(alpha = 0.16f)
         isFocused -> DeckFocusedCyan.copy(alpha = 0.22f)
         isMinimized -> DeckMinimizedOrange.copy(alpha = 0.14f)
         isOpenBg -> DeckOpenGreen.copy(alpha = 0.14f)
@@ -366,121 +385,133 @@ private fun DeckAppTile(
     }
     val cornerRadius = if (compact) 14.dp else 18.dp
 
-    val interactionModifier = if (app.isRunning) {
-        Modifier.pointerInput(app.bundleId, app.isRunning, app.isMinimized, app.isFrontmost, app.displayCount, app.displayIndex, app.windows.size) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startPos = down.position
-                var longPressFired = false
-                var swipeDir = TileSwipeDir.NONE
-                var movedBeyondTap = false
-                var lockedAxis = 0 // 0 = undecided, 1 = vertical, 2 = horizontal
+    val longPressCancelSlopPx = with(density) { 14.dp.toPx() }
+    val swipeLockSlopPx = with(density) { 14.dp.toPx() }
+    val swipeCommitPx = with(density) { 26.dp.toPx() }
+    val tapMaxDriftPx = with(density) { 28.dp.toPx() }
+    val maxVisualOffsetPx = with(density) { 10.dp.toPx() }
 
-                val longPressJob: Job = scope.launch {
-                    delay(460L)
-                    if (!movedBeyondTap && swipeDir == TileSwipeDir.NONE) {
+    // Key pointerInput ONLY on bundleId (never on live state flags like isFrontmost/isRunning)
+    // so live macOS Deck broadcasts never cancel an in-flight tap or swipe!
+    val interactionModifier = Modifier.pointerInput(app.bundleId) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val startPos = down.position
+            val runningAtDown = currentApp.isRunning
+            isPressed = true
+            var longPressFired = false
+            var swipeDir = TileSwipeDir.NONE
+            var maxDist = 0f
+            var lockedAxis = 0 // 0 = undecided, 1 = vertical, 2 = horizontal
+
+            val longPressJob: Job? = if (runningAtDown) {
+                scope.launch {
+                    delay(430L)
+                    if (maxDist < longPressCancelSlopPx && swipeDir == TileSwipeDir.NONE) {
                         longPressFired = true
                         haptics.dragStart()
-                        onLongPress()
+                        currentOnLongPress()
                     }
                 }
-
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            longPressJob.cancel()
-                            if (!longPressFired) {
-                                when (swipeDir) {
-                                    TileSwipeDir.DOWN -> {
-                                        haptics.dragStart()
-                                        onSwipeDown()
-                                    }
-                                    TileSwipeDir.UP -> {
-                                        haptics.gestureConfirm()
-                                        onSwipeUp()
-                                    }
-                                    TileSwipeDir.LEFT -> {
-                                        haptics.gestureConfirm()
-                                        onSwipeLeft()
-                                    }
-                                    TileSwipeDir.RIGHT -> {
-                                        haptics.gestureConfirm()
-                                        onSwipeRight()
-                                    }
-                                    TileSwipeDir.NONE -> if (!movedBeyondTap) {
-                                        haptics.click()
-                                        onSmartTap()
-                                    }
-                                }
-                            }
-                            break
-                        }
-
-                        val dx = change.position.x - startPos.x
-                        val dy = change.position.y - startPos.y
-                        val dist = hypot(dx, dy)
-
-                        if (dist > 16f) {
-                            movedBeyondTap = true
-                            longPressJob.cancel()
-                        }
-
-                        if (!longPressFired && dist > 20f) {
-                            if (lockedAxis == 0) {
-                                lockedAxis = if (abs(dx) > abs(dy) * 1.15f && app.displayCount > 1) {
-                                    2 // Horizontal -> Move across monitors
-                                } else if (abs(dy) > abs(dx) * 1.15f) {
-                                    1 // Vertical -> Fullscreen / Minimize
-                                } else {
-                                    0
-                                }
-                            }
-
-                            if (lockedAxis == 1) {
-                                change.consume()
-                                rawDragX = 0f
-                                rawDragY = dy.coerceIn(-22f, 22f)
-                                val nextDir = when {
-                                    dy >= 34f -> TileSwipeDir.DOWN
-                                    dy <= -34f -> TileSwipeDir.UP
-                                    else -> TileSwipeDir.NONE
-                                }
-                                if (nextDir != swipeDir && nextDir != TileSwipeDir.NONE) {
-                                    haptics.touchDown()
-                                }
-                                swipeDir = nextDir
-                                activeSwipeDir = nextDir
-                            } else if (lockedAxis == 2) {
-                                change.consume()
-                                rawDragY = 0f
-                                rawDragX = dx.coerceIn(-22f, 22f)
-                                val nextDir = when {
-                                    dx <= -32f -> TileSwipeDir.LEFT
-                                    dx >= 32f -> TileSwipeDir.RIGHT
-                                    else -> TileSwipeDir.NONE
-                                }
-                                if (nextDir != swipeDir && nextDir != TileSwipeDir.NONE) {
-                                    haptics.touchDown()
-                                }
-                                swipeDir = nextDir
-                                activeSwipeDir = nextDir
-                            }
-                        }
-                    }
-                } finally {
-                    longPressJob.cancel()
-                    rawDragX = 0f
-                    rawDragY = 0f
-                    activeSwipeDir = TileSwipeDir.NONE
-                }
+            } else {
+                null
             }
-        }
-    } else {
-        Modifier.clickable {
-            haptics.click()
-            onSmartTap()
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        longPressJob?.cancel()
+                        if (!longPressFired) {
+                            when (swipeDir) {
+                                TileSwipeDir.DOWN -> {
+                                    haptics.dragStart()
+                                    currentOnSwipeDown()
+                                }
+                                TileSwipeDir.UP -> {
+                                    haptics.gestureConfirm()
+                                    currentOnSwipeUp()
+                                }
+                                TileSwipeDir.LEFT -> {
+                                    haptics.gestureConfirm()
+                                    currentOnSwipeLeft()
+                                }
+                                TileSwipeDir.RIGHT -> {
+                                    haptics.gestureConfirm()
+                                    currentOnSwipeRight()
+                                }
+                                TileSwipeDir.NONE -> {
+                                    // Zero dead-zone: if no swipe was committed and finger didn't scroll away, fire tap!
+                                    if (maxDist < tapMaxDriftPx) {
+                                        haptics.click()
+                                        currentOnSmartTap()
+                                    }
+                                }
+                            }
+                        }
+                        break
+                    }
+
+                    val dx = change.position.x - startPos.x
+                    val dy = change.position.y - startPos.y
+                    val dist = hypot(dx, dy)
+                    if (dist > maxDist) maxDist = dist
+
+                    if (maxDist >= longPressCancelSlopPx) {
+                        longPressJob?.cancel()
+                    }
+
+                    val liveApp = currentApp
+                    if (liveApp.isRunning && !longPressFired && dist > swipeLockSlopPx) {
+                        if (lockedAxis == 0) {
+                            lockedAxis = if (abs(dx) > abs(dy) * 1.15f && liveApp.displayCount > 1) {
+                                2 // Horizontal -> Move across monitors
+                            } else if (abs(dy) > abs(dx) * 1.15f) {
+                                1 // Vertical -> Fullscreen / Minimize
+                            } else {
+                                0
+                            }
+                        }
+
+                        if (lockedAxis == 1) {
+                            change.consume()
+                            rawDragX = 0f
+                            rawDragY = (dy * 0.45f).coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx)
+                            val nextDir = when {
+                                dy >= swipeCommitPx -> TileSwipeDir.DOWN
+                                dy <= -swipeCommitPx -> TileSwipeDir.UP
+                                else -> TileSwipeDir.NONE
+                            }
+                            if (nextDir != swipeDir && nextDir != TileSwipeDir.NONE) {
+                                haptics.touchDown()
+                            }
+                            swipeDir = nextDir
+                            activeSwipeDir = nextDir
+                        } else if (lockedAxis == 2) {
+                            change.consume()
+                            rawDragY = 0f
+                            rawDragX = (dx * 0.45f).coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx)
+                            val nextDir = when {
+                                dx <= -swipeCommitPx -> TileSwipeDir.LEFT
+                                dx >= swipeCommitPx -> TileSwipeDir.RIGHT
+                                else -> TileSwipeDir.NONE
+                            }
+                            if (nextDir != swipeDir && nextDir != TileSwipeDir.NONE) {
+                                haptics.touchDown()
+                            }
+                            swipeDir = nextDir
+                            activeSwipeDir = nextDir
+                        }
+                    }
+                }
+            } finally {
+                longPressJob?.cancel()
+                isPressed = false
+                rawDragX = 0f
+                rawDragY = 0f
+                activeSwipeDir = TileSwipeDir.NONE
+            }
         }
     }
 
@@ -488,6 +519,8 @@ private fun DeckAppTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
                 translationX = animatedOffsetX
                 translationY = animatedOffsetY
             }
@@ -671,10 +704,12 @@ fun DeckWindowPickerDialog(
     val allApps by DeckStore.apps.collectAsState()
     val app = allApps.firstOrNull { it.bundleId == bundleId }
 
-    if (app == null || !app.isRunning) {
-        onDismiss()
-        return
+    LaunchedEffect(app == null || !app.isRunning) {
+        if (app == null || !app.isRunning) {
+            onDismiss()
+        }
     }
+    if (app == null || !app.isRunning) return
 
     Dialog(
         onDismissRequest = onDismiss,
