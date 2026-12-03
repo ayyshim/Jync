@@ -14,6 +14,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     @Published public var naturalScrolling: Bool = true
 
     private let injectQueue = DispatchQueue(label: "dev.jync.remote-input", qos: .userInteractive)
+    private let privateEventSource = CGEventSource(stateID: .privateState)
     private let multiplexer: ChannelMultiplexer
     private var leftButtonDown = false
     private var lastLeftClickTime: TimeInterval = 0
@@ -148,6 +149,26 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Returns ONLY physically pressed hardware modifier flags on the Mac keyboard.
+    /// Prevents synthesized keyboard shortcuts (like Ctrl+Arrow for Spaces) from leaking
+    /// sticky `.maskControl` onto subsequent left-clicks (which macOS treats as Right Click!).
+    private static func physicalModifierFlags() -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if CGEventSource.keyState(.hidSystemState, key: 59) || CGEventSource.keyState(.hidSystemState, key: 62) {
+            flags.insert(.maskControl)
+        }
+        if CGEventSource.keyState(.hidSystemState, key: 55) || CGEventSource.keyState(.hidSystemState, key: 54) {
+            flags.insert(.maskCommand)
+        }
+        if CGEventSource.keyState(.hidSystemState, key: 58) || CGEventSource.keyState(.hidSystemState, key: 61) {
+            flags.insert(.maskAlternate)
+        }
+        if CGEventSource.keyState(.hidSystemState, key: 56) || CGEventSource.keyState(.hidSystemState, key: 60) {
+            flags.insert(.maskShift)
+        }
+        return flags
+    }
+
     private func injectMouseMove(dx: Double, dy: Double) {
         let now = CFAbsoluteTimeGetCurrent()
         // Sync cursor from WindowServer only after idle (>100ms) so consecutive moves skip CGEvent IPC
@@ -171,13 +192,14 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
 
         let eventType: CGEventType = leftButtonDown ? .leftMouseDragged : .mouseMoved
         guard let event = CGEvent(
-            mouseEventSource: nil,
+            mouseEventSource: privateEventSource,
             mouseType: eventType,
             mouseCursorPosition: target,
             mouseButton: .left
         ) else {
             return
         }
+        event.flags = Self.physicalModifierFlags()
         event.setDoubleValueField(.mouseEventDeltaX, value: scaledX)
         event.setDoubleValueField(.mouseEventDeltaY, value: scaledY)
         event.post(tap: .cghidEventTap)
@@ -237,13 +259,15 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
 
     private func postMouse(type: CGEventType, button: CGMouseButton, at point: CGPoint, clickState: Int64) {
         guard let event = CGEvent(
-            mouseEventSource: nil,
+            mouseEventSource: privateEventSource,
             mouseType: type,
             mouseCursorPosition: point,
             mouseButton: button
         ) else {
             return
         }
+        // Explicitly apply only real physical keyboard modifiers so sticky synthetic Ctrl never causes Right Click!
+        event.flags = Self.physicalModifierFlags()
         event.setIntegerValueField(.mouseEventClickState, value: clickState)
         event.post(tap: .cghidEventTap)
     }
@@ -251,7 +275,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     private func injectScroll(dx: Int32, dy: Int32) {
         let sign: Int32 = naturalScrolling ? 1 : -1
         guard let event = CGEvent(
-            scrollWheelEvent2Source: nil,
+            scrollWheelEvent2Source: privateEventSource,
             units: .pixel,
             wheelCount: 2,
             wheel1: dy * sign,
@@ -260,6 +284,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         ) else {
             return
         }
+        event.flags = Self.physicalModifierFlags()
         event.post(tap: .cghidEventTap)
     }
 
@@ -310,7 +335,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     }
 
     private func postKey(keyCode: CGKeyCode, keyDown: Bool, flags: CGEventFlags) {
-        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: keyDown) else {
+        guard let event = CGEvent(keyboardEventSource: privateEventSource, virtualKey: keyCode, keyDown: keyDown) else {
             return
         }
         event.flags = flags
@@ -327,8 +352,10 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         while offset < utf16.count {
             let end = min(offset + chunkSize, utf16.count)
             var slice = Array(utf16[offset..<end])
-            if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+            if let down = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: true),
+               let up = CGEvent(keyboardEventSource: privateEventSource, virtualKey: 0, keyDown: false) {
+                down.flags = []
+                up.flags = []
                 down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
                 down.post(tap: .cghidEventTap)

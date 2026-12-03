@@ -1420,8 +1420,9 @@ public final class MacDeckManager: ObservableObject {
     }
 
     private func postKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
-           let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
+        let src = CGEventSource(stateID: .privateState)
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
+           let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) {
             down.flags = flags
             up.flags = flags
             down.post(tap: .cghidEventTap)
