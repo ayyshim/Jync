@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Vibration
@@ -133,6 +134,23 @@ private enum class ThreeFingerMode(val label: String) {
     SPACES("3F Spaces")
 }
 
+private enum class LandscapeSplitMode(
+    val shortTop: String,
+    val shortBottom: String,
+    val pillLabel: String,
+    val statusLabel: String
+) {
+    SPLIT_70_30("70", "30", "70-30", "Layout 70 / 30"),
+    TRACKPAD_100("100", "0", "100-0", "Trackpad 100%"),
+    DECK_100("0", "100", "0-100", "Deck 100%");
+
+    fun next(): LandscapeSplitMode = when (this) {
+        SPLIT_70_30 -> TRACKPAD_100
+        TRACKPAD_100 -> DECK_100
+        DECK_100 -> SPLIT_70_30
+    }
+}
+
 /**
  * Apple Magic Trackpad wireless surface with tactile haptics, Android-screenshot-safe
  * Spaces/Mission Control Gesture Bar + 4-finger gestures, and integrated Mac Deck:
@@ -172,7 +190,10 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     var lastGestureLabel by remember { mutableStateOf("1F Move/Drag · 2F Scroll/Pinch · Top Bar = Spaces") }
     var threeFingerMode by remember { mutableStateOf(ThreeFingerMode.OFF) }
     var showPortraitDeckOverlay by remember { mutableStateOf(false) }
-    var isDeckExpanded by rememberSaveable { mutableStateOf(false) }
+    var splitModeName by rememberSaveable { mutableStateOf(LandscapeSplitMode.SPLIT_70_30.name) }
+    val splitMode = remember(splitModeName) {
+        LandscapeSplitMode.entries.firstOrNull { it.name == splitModeName } ?: LandscapeSplitMode.SPLIT_70_30
+    }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
     var windowPickerBundleId by remember { mutableStateOf<String?>(null) }
 
@@ -186,6 +207,13 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             haptics.click()
         }
         setGestureLabelIfChanged(if (nowEnabled) "Haptics On" else "Haptics Off")
+    }
+
+    fun cycleLandscapeLayout() {
+        val next = splitMode.next()
+        splitModeName = next.name
+        haptics.gestureConfirm()
+        setGestureLabelIfChanged(next.statusLabel)
     }
 
     fun cycleThreeFingerMode() {
@@ -212,13 +240,11 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
         val hasLeftCutout = leftCutoutDp >= 12.dp
         val hasRightCutout = !hasLeftCutout && rightCutoutDp >= 12.dp
 
-        // Landscape Mode: Smoothly toggles between 70% Trackpad / 30% Deck <-> 10% Strip / 90% Expanded Deck
-        val deckWeight by animateFloatAsState(
-            targetValue = if (isDeckExpanded) 0.90f else 0.30f,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.84f),
-            label = "landscapeDeckWeight"
-        )
-        val padWeight = (1f - deckWeight).coerceAtLeast(0.10f)
+        val showTrackpad = splitMode != LandscapeSplitMode.DECK_100
+        val showDeck = splitMode != LandscapeSplitMode.TRACKPAD_100
+        val isFullDeck = splitMode == LandscapeSplitMode.DECK_100
+        val padWeight = if (splitMode == LandscapeSplitMode.SPLIT_70_30) 0.70f else 1f
+        val deckWeight = if (splitMode == LandscapeSplitMode.SPLIT_70_30) 0.30f else 1f
 
         Row(
             modifier = modifier
@@ -235,76 +261,17 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 CutoutSafeAreaStrip(
                     clockTime = clockTime12h,
                     battery = battery,
+                    splitMode = splitMode,
                     hapticsEnabled = hapticsEnabled,
                     accentColor = pingAccent,
+                    onCycleLayout = ::cycleLandscapeLayout,
                     onToggleHaptics = ::toggleHaptics,
                     stripWidth = leftCutoutDp.coerceAtLeast(40.dp)
                 )
             }
 
-            if (isDeckExpanded) {
-                // Collapsed 10% Trackpad return strip — tap or swipe right to return to 70/30!
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(padWeight)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Brush.verticalGradient(listOf(pingSurfaceTop, pingSurfaceBottom)))
-                        .border(1.dp, pingAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-                        .clickable {
-                            haptics.click()
-                            isDeckExpanded = false
-                        }
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures { _, dragAmount ->
-                                if (dragAmount > 24f) {
-                                    haptics.gestureConfirm()
-                                    isDeckExpanded = false
-                                }
-                            }
-                        }
-                        .padding(vertical = 12.dp, horizontal = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.TouchApp,
-                        contentDescription = "Back to Trackpad",
-                        tint = pingAccent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Collapse Deck to 30%",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "70%",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (!hasLeftCutout && !hasRightCutout) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Icon(
-                            imageVector = batteryIconFor(battery),
-                            contentDescription = battery.stateLabel,
-                            tint = batteryAccentFor(battery),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "${battery.percent}%",
-                            color = batteryAccentFor(battery),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            } else {
-                // 70% Trackpad side (no title, bigger Spaces strip, ping-health animated surface)
+            if (showTrackpad) {
+                // 70% or 100% Frosted Trackpad side (no title, bigger Spaces strip, ping-health animated surface)
                 Column(
                     modifier = Modifier
                         .weight(padWeight)
@@ -337,7 +304,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             modifier = Modifier.fillMaxSize()
                         )
 
-                        // Fallback clock + battery + haptic pill when device has no landscape display cutout
+                        // Fallback clock + battery + layout + haptic pills when device has no landscape display cutout
                         if (!hasLeftCutout && !hasRightCutout) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -349,6 +316,12 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                 BatteryHealthPill(
                                     clockTime = clockTime12h,
                                     battery = battery
+                                )
+                                GlassActionPill(
+                                    label = splitMode.pillLabel,
+                                    selected = splitMode != LandscapeSplitMode.SPLIT_70_30,
+                                    icon = Icons.Rounded.SpaceDashboard,
+                                    onClick = ::cycleLandscapeLayout
                                 )
                                 GlassActionPill(
                                     label = if (hapticsEnabled) "Haptic" else "Muted",
@@ -392,93 +365,84 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 }
             }
 
-            // Expandable 30% <-> 90% Right-Hand Scrollable Smart Deck Rail
-            Column(
-                modifier = Modifier
-                    .weight(deckWeight)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = if (isDeckExpanded) 14.dp else 8.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            if (showDeck) {
+                // 30% (3 columns) or 100% (6 columns) Scrollable Smart Deck Rail
+                Column(
+                    modifier = Modifier
+                        .weight(deckWeight)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = if (isFullDeck) 14.dp else 8.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
-                                .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                                .clickable {
-                                    haptics.gestureConfirm()
-                                    isDeckExpanded = !isDeckExpanded
-                                }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isDeckExpanded) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                                contentDescription = if (isDeckExpanded) "Shrink Deck to 30%" else "Expand Deck to 90%",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
+                            Text(
+                                text = if (isFullDeck) "Mac Deck · 100%" else "Deck",
+                                color = Color.White,
+                                fontSize = if (isFullDeck) 16.sp else 13.sp,
+                                fontWeight = FontWeight.Bold
                             )
+                            if (!hasLeftCutout && !hasRightCutout && isFullDeck) {
+                                GlassActionPill(
+                                    label = splitMode.pillLabel,
+                                    selected = true,
+                                    icon = Icons.Rounded.SpaceDashboard,
+                                    onClick = ::cycleLandscapeLayout
+                                )
+                            }
                         }
-                        Text(
-                            text = if (isDeckExpanded) "Mac Deck · 90%" else "Deck",
-                            color = Color.White,
-                            fontSize = if (isDeckExpanded) 15.sp else 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+
+                        DeckStateLegend(compact = !isFullDeck)
                     }
 
-                    DeckStateLegend(compact = !isDeckExpanded)
-                }
-
-                if (deckApps.isEmpty()) {
-                    DeckEmptyState(isConnected = isConnected, modifier = Modifier.weight(1f))
-                } else {
-                    DeckIconGrid(
-                        apps = deckApps,
-                        compact = !isDeckExpanded,
-                        columns = if (isDeckExpanded) 6 else 3,
-                        haptics = haptics,
-                        onSmartTap = { app ->
-                            if (app.windows.size > 1) {
-                                windowPickerBundleId = app.bundleId
-                            } else {
-                                lastGestureLabel = DeckStore.performSmartTap(app)
-                            }
-                        },
-                        onSwipeDown = { app ->
-                            val msg = DeckStore.performSwipeDownMinimize(app)
-                            if (msg.isNotEmpty()) lastGestureLabel = msg
-                        },
-                        onSwipeUp = { app ->
-                            lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
-                        },
-                        onSwipeLeft = { app ->
-                            val msg = DeckStore.performSwipeLeftDisplay(app)
-                            if (msg.isNotEmpty()) lastGestureLabel = msg
-                        },
-                        onSwipeRight = { app ->
-                            val msg = DeckStore.performSwipeRightDisplay(app)
-                            if (msg.isNotEmpty()) lastGestureLabel = msg
-                        },
-                        onLongPress = { app ->
-                            if (app.windows.size > 1) windowPickerBundleId = app.bundleId
-                            else if (app.isRunning) actionTarget = app
-                            else lastGestureLabel = DeckStore.performSmartTap(app)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (deckApps.isEmpty()) {
+                        DeckEmptyState(isConnected = isConnected, modifier = Modifier.weight(1f))
+                    } else {
+                        DeckIconGrid(
+                            apps = deckApps,
+                            compact = !isFullDeck,
+                            columns = if (isFullDeck) 6 else 3,
+                            haptics = haptics,
+                            onSmartTap = { app ->
+                                if (app.windows.size > 1) {
+                                    windowPickerBundleId = app.bundleId
+                                } else {
+                                    lastGestureLabel = DeckStore.performSmartTap(app)
+                                }
+                            },
+                            onSwipeDown = { app ->
+                                val msg = DeckStore.performSwipeDownMinimize(app)
+                                if (msg.isNotEmpty()) lastGestureLabel = msg
+                            },
+                            onSwipeUp = { app ->
+                                lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
+                            },
+                            onSwipeLeft = { app ->
+                                val msg = DeckStore.performSwipeLeftDisplay(app)
+                                if (msg.isNotEmpty()) lastGestureLabel = msg
+                            },
+                            onSwipeRight = { app ->
+                                val msg = DeckStore.performSwipeRightDisplay(app)
+                                if (msg.isNotEmpty()) lastGestureLabel = msg
+                            },
+                            onLongPress = { app ->
+                                if (app.windows.size > 1) windowPickerBundleId = app.bundleId
+                                else if (app.isRunning) actionTarget = app
+                                else lastGestureLabel = DeckStore.performSmartTap(app)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -486,8 +450,10 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 CutoutSafeAreaStrip(
                     clockTime = clockTime12h,
                     battery = battery,
+                    splitMode = splitMode,
                     hapticsEnabled = hapticsEnabled,
                     accentColor = pingAccent,
+                    onCycleLayout = ::cycleLandscapeLayout,
                     onToggleHaptics = ::toggleHaptics,
                     stripWidth = rightCutoutDp.coerceAtLeast(40.dp)
                 )
@@ -984,6 +950,7 @@ private fun MultiTouchTrackpadSurface(
     val baseFingerRadiusPx = with(density) { 26.dp.toPx() }
     val minTrailSpacingPx = with(density) { 5.dp.toPx() }
     val tapSlopPx = with(density) { 12.dp.toPx() }
+    val tapDragPromotePx = with(density) { 5.dp.toPx() }
     val twoFingerTapSlopPx = with(density) { 10.dp.toPx() }
     val twoFingerMinSpanPx = with(density) { 22.dp.toPx() }
     val twoFingerMaxSpanPx = with(density) { 155.dp.toPx() }
@@ -1051,6 +1018,8 @@ private fun MultiTouchTrackpadSurface(
                     var dragHapticAccum = 0f
                     var gestureStartTime = 0L
                     var lastSingleTapUpTime = 0L
+                    var tapStreak = 0
+                    var pendingTapDrag = false
                     var isTapDragging = false
                     var isThreeFingerDragging = false
                     var multiSwipeTriggered = false
@@ -1159,15 +1128,13 @@ private fun MultiTouchTrackpadSurface(
                                 twoFingerEdgeRejected = false
                                 didTwoFingerScrollOrPinch = false
 
-                                if (active.size == 1 && (now - lastSingleTapUpTime) in 35L..260L) {
-                                    isTapDragging = true
-                                    haptics.dragStart()
-                                    TrackpadSender.sendMouseButton(
-                                        TrackpadSender.BUTTON_LEFT,
-                                        TrackpadSender.STATE_DOWN
-                                    )
-                                    onGestureLabel("1F Dragging")
+                                if (active.size == 1 && (now - lastSingleTapUpTime) in 35L..280L) {
+                                    // Defer Tap-and-Drag until finger actually slides (>= 5dp) so
+                                    // quick Double-Tap / Triple-Tap cleanly selects words & lines!
+                                    pendingTapDrag = true
+                                    haptics.touchDown()
                                 } else {
+                                    pendingTapDrag = false
                                     haptics.touchDown()
                                     if (enableHoldForDeck && active.size == 1) {
                                         // Portrait stationary press-and-hold (~480ms) opens Mac Deck overlay
@@ -1229,6 +1196,7 @@ private fun MultiTouchTrackpadSurface(
                                 maxPointers = active.size
                                 if (maxPointers > 1) {
                                     cancelHold()
+                                    pendingTapDrag = false
                                     if (isTapDragging) {
                                         isTapDragging = false
                                         TrackpadSender.sendMouseButton(
@@ -1256,14 +1224,27 @@ private fun MultiTouchTrackpadSurface(
                                     if (totalDistance > 16f) {
                                         cancelHold()
                                     }
+                                    if (pendingTapDrag && totalDistance >= tapDragPromotePx) {
+                                        pendingTapDrag = false
+                                        isTapDragging = true
+                                        haptics.dragStart()
+                                        TrackpadSender.sendMouseButton(
+                                            TrackpadSender.BUTTON_LEFT,
+                                            TrackpadSender.STATE_DOWN
+                                        )
+                                        onGestureLabel("1F Dragging")
+                                    }
                                     if (abs(dx) > 0.15f || abs(dy) > 0.15f) {
-                                        TrackpadSender.sendMouseMoveFloat(dx, dy)
-                                        val tickThreshold = if (isTapDragging) 38f else 64f
-                                        if (dragHapticAccum >= tickThreshold) {
-                                            dragHapticAccum = 0f
-                                            haptics.dragTick(heavy = isTapDragging)
+                                        // Suppress tiny 1-2px finger wobble while waiting to see if Tap #2 is a Double-Click!
+                                        if (!pendingTapDrag) {
+                                            TrackpadSender.sendMouseMoveFloat(dx, dy)
+                                            val tickThreshold = if (isTapDragging) 38f else 64f
+                                            if (dragHapticAccum >= tickThreshold) {
+                                                dragHapticAccum = 0f
+                                                haptics.dragTick(heavy = isTapDragging)
+                                            }
+                                            if (!isTapDragging) onGestureLabel("1F Pointer")
                                         }
-                                        if (!isTapDragging) onGestureLabel("1F Pointer")
                                     }
                                     c.consume()
                                 }
@@ -1424,6 +1405,7 @@ private fun MultiTouchTrackpadSurface(
                             }
                         } else if (maxPointers > 0) {
                             cancelHold()
+                            pendingTapDrag = false
                             val elapsed = System.currentTimeMillis() - gestureStartTime
                             if (holdTriggered) {
                                 holdTriggered = false
@@ -1432,6 +1414,7 @@ private fun MultiTouchTrackpadSurface(
                                 haptics.dragRelease()
                                 isTapDragging = false
                                 lastSingleTapUpTime = 0L
+                                tapStreak = 0
                             } else if (isThreeFingerDragging) {
                                 TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_UP)
                                 haptics.dragRelease()
@@ -1444,28 +1427,35 @@ private fun MultiTouchTrackpadSurface(
                                     twoFingerSimultaneousStart = 0L
                                 }
 
-                                fun fireSingleTapLeftOrDouble() {
-                                    if (nowUp - lastSingleTapUpTime in 30L..290L) {
+                                fun fireSingleTapLeftOrMulti() {
+                                    // Always emit STATE_CLICK so macOS RemoteInputInjector increments native
+                                    // CGEvent clickState (1 -> 2 -> 3) for crisp Double-Click word select & Triple-Click line select!
+                                    tapStreak = if (nowUp - lastSingleTapUpTime in 30L..380L) {
+                                        (tapStreak % 3) + 1
+                                    } else {
+                                        1
+                                    }
+                                    lastSingleTapUpTime = nowUp
+                                    if (tapStreak >= 2) {
                                         haptics.gestureConfirm()
-                                        TrackpadSender.sendMouseButton(
-                                            TrackpadSender.BUTTON_LEFT,
-                                            TrackpadSender.STATE_DOUBLE_CLICK
-                                        )
-                                        onGestureLabel("Double Click")
-                                        lastSingleTapUpTime = 0L
                                     } else {
                                         haptics.click()
-                                        TrackpadSender.sendMouseButton(
-                                            TrackpadSender.BUTTON_LEFT,
-                                            TrackpadSender.STATE_CLICK
-                                        )
-                                        onGestureLabel("Left Click")
-                                        lastSingleTapUpTime = nowUp
                                     }
+                                    TrackpadSender.sendMouseButton(
+                                        TrackpadSender.BUTTON_LEFT,
+                                        TrackpadSender.STATE_CLICK
+                                    )
+                                    onGestureLabel(
+                                        when (tapStreak) {
+                                            2 -> "Double Click"
+                                            3 -> "Triple Click"
+                                            else -> "Left Click"
+                                        }
+                                    )
                                 }
 
                                 when (maxPointers) {
-                                    1 -> fireSingleTapLeftOrDouble()
+                                    1 -> fireSingleTapLeftOrMulti()
                                     2 -> {
                                         val arrivalGapMs = if (secondFingerDownTime > 0L) {
                                             secondFingerDownTime - gestureStartTime
@@ -1481,6 +1471,7 @@ private fun MultiTouchTrackpadSurface(
                                             maxTwoFingerSpanChange < twoFingerMaxSpanChangePx
 
                                         if (isDeliberateTwoFingerTap) {
+                                            tapStreak = 0
                                             haptics.click()
                                             TrackpadSender.sendMouseButton(
                                                 TrackpadSender.BUTTON_RIGHT,
@@ -1495,10 +1486,11 @@ private fun MultiTouchTrackpadSurface(
                                             )
                                         ) {
                                             // Accidental thumb-split, 1-frame ghost touch, or palm/edge brush -> treat as Left Click!
-                                            fireSingleTapLeftOrDouble()
+                                            fireSingleTapLeftOrMulti()
                                         }
                                     }
                                     3 -> if (threeFingerMode != ThreeFingerMode.OFF) {
+                                        tapStreak = 0
                                         haptics.click()
                                         TrackpadSender.sendMouseButton(
                                             TrackpadSender.BUTTON_MIDDLE,
@@ -1509,6 +1501,7 @@ private fun MultiTouchTrackpadSurface(
                                 }
                             } else if (totalDistance >= tapSlopPx) {
                                 haptics.dragRelease()
+                                tapStreak = 0
                             }
                             maxPointers = 0
                             totalDistance = 0f
@@ -1981,8 +1974,10 @@ private fun rememberClockTime12h(): String {
 private fun CutoutSafeAreaStrip(
     clockTime: String,
     battery: BatteryTelemetry,
+    splitMode: LandscapeSplitMode,
     hapticsEnabled: Boolean,
     accentColor: Color,
+    onCycleLayout: () -> Unit,
     onToggleHaptics: () -> Unit,
     stripWidth: androidx.compose.ui.unit.Dp
 ) {
@@ -2105,45 +2100,88 @@ private fun CutoutSafeAreaStrip(
 
         // Open center gap intentionally left clear for the camera punch-hole
 
-        // Bottom half (below punch-hole): Haptic On/Off Toggle
+        // Bottom half (below punch-hole): Layout Ratio Cycle (70-30 / 100-0 / 0-100) + Haptic On/Off Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (hapticsEnabled) accentColor.copy(alpha = 0.22f) else Color(0x55080E18)
-                )
-                .border(
-                    1.dp,
-                    if (hapticsEnabled) accentColor.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
-                    RoundedCornerShape(12.dp)
-                )
-                .clickable(onClick = onToggleHaptics)
-                .padding(vertical = 9.dp, horizontal = 2.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Vibration,
-                contentDescription = if (hapticsEnabled) "Disable Haptics" else "Enable Haptics",
-                tint = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.36f),
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = "HAP",
-                color = if (hapticsEnabled) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.44f),
-                fontSize = 7.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.4.sp,
-                maxLines = 1
-            )
-            Text(
-                text = if (hapticsEnabled) "ON" else "OFF",
-                color = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.40f),
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (splitMode != LandscapeSplitMode.SPLIT_70_30) accentColor.copy(alpha = 0.22f)
+                        else Color(0x55080E18)
+                    )
+                    .border(
+                        1.dp,
+                        if (splitMode != LandscapeSplitMode.SPLIT_70_30) accentColor.copy(alpha = 0.65f)
+                        else Color.White.copy(alpha = 0.18f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable(onClick = onCycleLayout)
+                    .padding(vertical = 6.dp, horizontal = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SpaceDashboard,
+                    contentDescription = "Cycle Layout (${splitMode.pillLabel})",
+                    tint = if (splitMode != LandscapeSplitMode.SPLIT_70_30) accentColor else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = splitMode.shortTop,
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1
+                )
+                Text(
+                    text = splitMode.shortBottom,
+                    color = if (splitMode != LandscapeSplitMode.SPLIT_70_30) accentColor else Color.White.copy(alpha = 0.65f),
+                    fontSize = 9.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (hapticsEnabled) accentColor.copy(alpha = 0.22f) else Color(0x55080E18)
+                    )
+                    .border(
+                        1.dp,
+                        if (hapticsEnabled) accentColor.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable(onClick = onToggleHaptics)
+                    .padding(vertical = 6.dp, horizontal = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Vibration,
+                    contentDescription = if (hapticsEnabled) "Disable Haptics" else "Enable Haptics",
+                    tint = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.36f),
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (hapticsEnabled) "ON" else "OFF",
+                    color = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.40f),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
