@@ -166,6 +166,14 @@ fun DeckTabScreen(
                 onSwipeUp = { app ->
                     lastStatus = DeckStore.performSwipeUpFullscreen(app)
                 },
+                onSwipeLeft = { app ->
+                    val msg = DeckStore.performSwipeLeftDisplay(app)
+                    if (msg.isNotEmpty()) lastStatus = msg
+                },
+                onSwipeRight = { app ->
+                    val msg = DeckStore.performSwipeRightDisplay(app)
+                    if (msg.isNotEmpty()) lastStatus = msg
+                },
                 onLongPress = { app ->
                     if (app.windows.size > 1) {
                         windowPickerBundleId = app.bundleId
@@ -181,7 +189,7 @@ fun DeckTabScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Tap = Smart Focus (or Pick Window if ×2+) · Swipe ▼ = Min · Swipe ▲ = Full · Hold = More",
+            text = "Tap = Focus · ▲ Full · ▼ Min · ◀/▶ Move Display · Hold = More",
             color = Color.White.copy(alpha = 0.48f),
             fontSize = 11.sp,
             textAlign = TextAlign.Center,
@@ -261,6 +269,8 @@ fun DeckIconGrid(
     onSmartTap: (DeckApp) -> Unit,
     onSwipeDown: (DeckApp) -> Unit,
     onSwipeUp: (DeckApp) -> Unit,
+    onSwipeLeft: (DeckApp) -> Unit = {},
+    onSwipeRight: (DeckApp) -> Unit = {},
     onLongPress: (DeckApp) -> Unit,
     modifier: Modifier = Modifier,
     columns: Int = 3
@@ -285,11 +295,15 @@ fun DeckIconGrid(
                 onSmartTap = { onSmartTap(app) },
                 onSwipeDown = { onSwipeDown(app) },
                 onSwipeUp = { onSwipeUp(app) },
+                onSwipeLeft = { onSwipeLeft(app) },
+                onSwipeRight = { onSwipeRight(app) },
                 onLongPress = { onLongPress(app) }
             )
         }
     }
 }
+
+private enum class TileSwipeDir { NONE, UP, DOWN, LEFT, RIGHT }
 
 @Composable
 private fun DeckAppTile(
@@ -300,12 +314,20 @@ private fun DeckAppTile(
     onSmartTap: () -> Unit,
     onSwipeDown: () -> Unit,
     onSwipeUp: () -> Unit,
+    onSwipeLeft: () -> Unit,
+    onSwipeRight: () -> Unit,
     onLongPress: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    var rawDragX by remember { mutableFloatStateOf(0f) }
     var rawDragY by remember { mutableFloatStateOf(0f) }
-    var activeSwipeDir by remember { mutableStateOf<Int>(0) }
+    var activeSwipeDir by remember { mutableStateOf(TileSwipeDir.NONE) }
 
+    val animatedOffsetX by animateFloatAsState(
+        targetValue = rawDragX,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "deckTileSwipeX"
+    )
     val animatedOffsetY by animateFloatAsState(
         targetValue = rawDragY,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
@@ -315,10 +337,12 @@ private fun DeckAppTile(
     val isFocused = app.isRunning && !app.isMinimized && app.isFrontmost
     val isMinimized = app.isRunning && app.isMinimized
     val isOpenBg = app.isRunning && !app.isMinimized && !app.isFrontmost
+    val displayMovePurple = Color(0xFFC084FC)
 
     val borderColor = when {
-        activeSwipeDir == 1 -> DeckMinimizedOrange
-        activeSwipeDir == -1 -> DeckFocusedCyan
+        activeSwipeDir == TileSwipeDir.DOWN -> DeckMinimizedOrange
+        activeSwipeDir == TileSwipeDir.UP -> DeckFocusedCyan
+        activeSwipeDir == TileSwipeDir.LEFT || activeSwipeDir == TileSwipeDir.RIGHT -> displayMovePurple
         isFocused -> DeckFocusedCyan
         isMinimized -> DeckMinimizedOrange
         isOpenBg -> DeckOpenGreen
@@ -326,8 +350,9 @@ private fun DeckAppTile(
     }
 
     val bgTint = when {
-        activeSwipeDir == 1 -> DeckMinimizedOrange.copy(alpha = 0.24f)
-        activeSwipeDir == -1 -> DeckFocusedCyan.copy(alpha = 0.24f)
+        activeSwipeDir == TileSwipeDir.DOWN -> DeckMinimizedOrange.copy(alpha = 0.24f)
+        activeSwipeDir == TileSwipeDir.UP -> DeckFocusedCyan.copy(alpha = 0.24f)
+        activeSwipeDir == TileSwipeDir.LEFT || activeSwipeDir == TileSwipeDir.RIGHT -> displayMovePurple.copy(alpha = 0.24f)
         isFocused -> DeckFocusedCyan.copy(alpha = 0.22f)
         isMinimized -> DeckMinimizedOrange.copy(alpha = 0.14f)
         isOpenBg -> DeckOpenGreen.copy(alpha = 0.14f)
@@ -335,24 +360,25 @@ private fun DeckAppTile(
     }
 
     val borderWidth = when {
-        isFocused || activeSwipeDir != 0 -> 2.5.dp
+        isFocused || activeSwipeDir != TileSwipeDir.NONE -> 2.5.dp
         app.isRunning -> 2.dp
         else -> 1.dp
     }
     val cornerRadius = if (compact) 14.dp else 18.dp
 
     val interactionModifier = if (app.isRunning) {
-        Modifier.pointerInput(app.bundleId, app.isRunning, app.isMinimized, app.isFrontmost, app.windows.size) {
+        Modifier.pointerInput(app.bundleId, app.isRunning, app.isMinimized, app.isFrontmost, app.displayCount, app.displayIndex, app.windows.size) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val startPos = down.position
                 var longPressFired = false
-                var swipeDir = 0
+                var swipeDir = TileSwipeDir.NONE
                 var movedBeyondTap = false
+                var lockedAxis = 0 // 0 = undecided, 1 = vertical, 2 = horizontal
 
                 val longPressJob: Job = scope.launch {
                     delay(460L)
-                    if (!movedBeyondTap && swipeDir == 0) {
+                    if (!movedBeyondTap && swipeDir == TileSwipeDir.NONE) {
                         longPressFired = true
                         haptics.dragStart()
                         onLongPress()
@@ -367,15 +393,23 @@ private fun DeckAppTile(
                             longPressJob.cancel()
                             if (!longPressFired) {
                                 when (swipeDir) {
-                                    1 -> {
+                                    TileSwipeDir.DOWN -> {
                                         haptics.dragStart()
                                         onSwipeDown()
                                     }
-                                    -1 -> {
+                                    TileSwipeDir.UP -> {
                                         haptics.gestureConfirm()
                                         onSwipeUp()
                                     }
-                                    else -> if (!movedBeyondTap) {
+                                    TileSwipeDir.LEFT -> {
+                                        haptics.gestureConfirm()
+                                        onSwipeLeft()
+                                    }
+                                    TileSwipeDir.RIGHT -> {
+                                        haptics.gestureConfirm()
+                                        onSwipeRight()
+                                    }
+                                    TileSwipeDir.NONE -> if (!movedBeyondTap) {
                                         haptics.click()
                                         onSmartTap()
                                     }
@@ -393,25 +427,53 @@ private fun DeckAppTile(
                             longPressJob.cancel()
                         }
 
-                        if (!longPressFired && abs(dy) > 22f && abs(dy) > abs(dx) * 1.15f) {
-                            change.consume()
-                            rawDragY = dy.coerceIn(-22f, 22f)
-                            val nextDir = when {
-                                dy >= 34f -> 1
-                                dy <= -34f -> -1
-                                else -> 0
+                        if (!longPressFired && dist > 20f) {
+                            if (lockedAxis == 0) {
+                                lockedAxis = if (abs(dx) > abs(dy) * 1.15f && app.displayCount > 1) {
+                                    2 // Horizontal -> Move across monitors
+                                } else if (abs(dy) > abs(dx) * 1.15f) {
+                                    1 // Vertical -> Fullscreen / Minimize
+                                } else {
+                                    0
+                                }
                             }
-                            if (nextDir != swipeDir && nextDir != 0) {
-                                haptics.touchDown()
+
+                            if (lockedAxis == 1) {
+                                change.consume()
+                                rawDragX = 0f
+                                rawDragY = dy.coerceIn(-22f, 22f)
+                                val nextDir = when {
+                                    dy >= 34f -> TileSwipeDir.DOWN
+                                    dy <= -34f -> TileSwipeDir.UP
+                                    else -> TileSwipeDir.NONE
+                                }
+                                if (nextDir != swipeDir && nextDir != TileSwipeDir.NONE) {
+                                    haptics.touchDown()
+                                }
+                                swipeDir = nextDir
+                                activeSwipeDir = nextDir
+                            } else if (lockedAxis == 2) {
+                                change.consume()
+                                rawDragY = 0f
+                                rawDragX = dx.coerceIn(-22f, 22f)
+                                val nextDir = when {
+                                    dx <= -32f -> TileSwipeDir.LEFT
+                                    dx >= 32f -> TileSwipeDir.RIGHT
+                                    else -> TileSwipeDir.NONE
+                                }
+                                if (nextDir != swipeDir && nextDir != TileSwipeDir.NONE) {
+                                    haptics.touchDown()
+                                }
+                                swipeDir = nextDir
+                                activeSwipeDir = nextDir
                             }
-                            swipeDir = nextDir
-                            activeSwipeDir = nextDir
                         }
                     }
                 } finally {
                     longPressJob.cancel()
+                    rawDragX = 0f
                     rawDragY = 0f
-                    activeSwipeDir = 0
+                    activeSwipeDir = TileSwipeDir.NONE
                 }
             }
         }
@@ -425,7 +487,10 @@ private fun DeckAppTile(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .graphicsLayer { translationY = animatedOffsetY }
+            .graphicsLayer {
+                translationX = animatedOffsetX
+                translationY = animatedOffsetY
+            }
             .clip(RoundedCornerShape(cornerRadius))
             .then(interactionModifier)
             .padding(vertical = if (compact) 2.dp else 4.dp)
@@ -540,17 +605,32 @@ private fun DeckAppTile(
                 }
             }
 
-            // Live swipe action feedback overlay (▼ Min / ▲ Full)
-            if (activeSwipeDir != 0) {
+            // Live 4-way swipe action feedback overlay (▼ Min / ▲ Full / ◀ D1 / ▶ D2)
+            if (activeSwipeDir != TileSwipeDir.NONE) {
+                val (overlayLabel, overlayColor) = when (activeSwipeDir) {
+                    TileSwipeDir.DOWN -> "▼ Min" to DeckMinimizedOrange
+                    TileSwipeDir.UP -> "▲ Full" to DeckFocusedCyan
+                    TileSwipeDir.LEFT -> {
+                        val dest = app.displayIndex?.let { if (it > 1) "◀ D${it - 1}" else "◀ D1" } ?: "◀ Left"
+                        dest to displayMovePurple
+                    }
+                    TileSwipeDir.RIGHT -> {
+                        val dest = app.displayIndex?.let {
+                            if (it < app.displayCount) "D${it + 1} ▶" else "D${app.displayCount} ▶"
+                        } ?: "Right ▶"
+                        dest to displayMovePurple
+                    }
+                    TileSwipeDir.NONE -> "" to Color.White
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xAA0A0D18))
+                        .background(Color(0xBB0A0D18))
                 ) {
                     Text(
-                        text = if (activeSwipeDir == 1) "▼ Min" else "▲ Full",
-                        color = if (activeSwipeDir == 1) DeckMinimizedOrange else DeckFocusedCyan,
+                        text = overlayLabel,
+                        color = overlayColor,
                         fontSize = if (compact) 10.sp else 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )

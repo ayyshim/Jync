@@ -221,6 +221,20 @@ object DeckStore {
         return if (app.isFullscreen) "Exiting fullscreen · ${app.name}" else "Fullscreen · ${app.name}"
     }
 
+    fun performSwipeLeftDisplay(app: DeckApp): String {
+        if (!app.isRunning || app.displayCount <= 1) return ""
+        sendAction(app.bundleId, "moveToLeftDisplay")
+        val target = app.displayIndex?.let { (it - 1).coerceAtLeast(1) }
+        return if (target != null) "Moved ${app.name} → Display $target" else "Moved ${app.name} left"
+    }
+
+    fun performSwipeRightDisplay(app: DeckApp): String {
+        if (!app.isRunning || app.displayCount <= 1) return ""
+        sendAction(app.bundleId, "moveToRightDisplay")
+        val target = app.displayIndex?.let { (it + 1).coerceAtMost(app.displayCount) }
+        return if (target != null) "Moved ${app.name} → Display $target" else "Moved ${app.name} right"
+    }
+
     private fun decodeBase64Bitmap(base64: String): ImageBitmap? {
         return try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)

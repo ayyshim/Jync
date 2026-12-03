@@ -422,6 +422,14 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         onSwipeUp = { app ->
                             lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
                         },
+                        onSwipeLeft = { app ->
+                            val msg = DeckStore.performSwipeLeftDisplay(app)
+                            if (msg.isNotEmpty()) lastGestureLabel = msg
+                        },
+                        onSwipeRight = { app ->
+                            val msg = DeckStore.performSwipeRightDisplay(app)
+                            if (msg.isNotEmpty()) lastGestureLabel = msg
+                        },
                         onLongPress = { app ->
                             if (app.windows.size > 1) windowPickerBundleId = app.bundleId
                             else if (app.isRunning) actionTarget = app
@@ -591,6 +599,14 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                 },
                                 onSwipeUp = { app ->
                                     lastGestureLabel = DeckStore.performSwipeUpFullscreen(app)
+                                },
+                                onSwipeLeft = { app ->
+                                    val msg = DeckStore.performSwipeLeftDisplay(app)
+                                    if (msg.isNotEmpty()) lastGestureLabel = msg
+                                },
+                                onSwipeRight = { app ->
+                                    val msg = DeckStore.performSwipeRightDisplay(app)
+                                    if (msg.isNotEmpty()) lastGestureLabel = msg
                                 },
                                 onLongPress = { app ->
                                     if (app.windows.size > 1) windowPickerBundleId = app.bundleId
