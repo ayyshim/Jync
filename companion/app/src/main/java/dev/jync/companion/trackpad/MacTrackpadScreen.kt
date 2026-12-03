@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Shader
 import android.os.BatteryManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,30 +71,38 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,9 +119,13 @@ import dev.jync.companion.deck.DeckWindowPickerDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private enum class ThreeFingerMode(val label: String) {
     OFF("3F Off"),        // Safe default: avoids Android's OS 3-finger screenshot gesture
@@ -133,6 +149,8 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     val isConnected by MuxServer.isConnected.collectAsState()
     val lanRttMs by LanDirectClient.lanRttMs.collectAsState()
     val deckApps by DeckStore.apps.collectAsState()
+    val hapticsEnabled by TrackpadHaptics.isEnabled.collectAsState()
+    val clockTime12h = rememberClockTime12h()
 
     val pingAccent by animateColorAsState(
         targetValue = pingHealthColor(isConnected, lanRttMs),
@@ -160,6 +178,14 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
 
     fun setGestureLabelIfChanged(label: String) {
         if (lastGestureLabel != label) lastGestureLabel = label
+    }
+
+    fun toggleHaptics() {
+        val nowEnabled = TrackpadHaptics.toggle(context)
+        if (nowEnabled) {
+            haptics.click()
+        }
+        setGestureLabelIfChanged(if (nowEnabled) "Haptics On" else "Haptics Off")
     }
 
     fun cycleThreeFingerMode() {
@@ -206,9 +232,13 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (hasLeftCutout) {
-                CutoutBatteryStrip(
+                CutoutSafeAreaStrip(
+                    clockTime = clockTime12h,
                     battery = battery,
-                    stripWidth = leftCutoutDp.coerceAtLeast(38.dp)
+                    hapticsEnabled = hapticsEnabled,
+                    accentColor = pingAccent,
+                    onToggleHaptics = ::toggleHaptics,
+                    stripWidth = leftCutoutDp.coerceAtLeast(40.dp)
                 )
             }
 
@@ -307,14 +337,26 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             modifier = Modifier.fillMaxSize()
                         )
 
-                        // Fallback battery pill when device has no landscape display cutout
+                        // Fallback clock + battery + haptic pill when device has no landscape display cutout
                         if (!hasLeftCutout && !hasRightCutout) {
-                            BatteryHealthPill(
-                                battery = battery,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .padding(10.dp)
-                            )
+                            ) {
+                                BatteryHealthPill(
+                                    clockTime = clockTime12h,
+                                    battery = battery
+                                )
+                                GlassActionPill(
+                                    label = if (hapticsEnabled) "Haptic" else "Muted",
+                                    selected = hapticsEnabled,
+                                    icon = Icons.Rounded.Vibration,
+                                    onClick = ::toggleHaptics
+                                )
+                            }
                         }
 
                         // Unobtrusive bottom-right quick click/mode pills inside the pad corner
@@ -441,9 +483,13 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             }
 
             if (hasRightCutout) {
-                CutoutBatteryStrip(
+                CutoutSafeAreaStrip(
+                    clockTime = clockTime12h,
                     battery = battery,
-                    stripWidth = rightCutoutDp.coerceAtLeast(38.dp)
+                    hapticsEnabled = hapticsEnabled,
+                    accentColor = pingAccent,
+                    onToggleHaptics = ::toggleHaptics,
+                    stripWidth = rightCutoutDp.coerceAtLeast(40.dp)
                 )
             }
         }
@@ -477,6 +523,12 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassActionPill(
+                        label = if (hapticsEnabled) "Hap" else "Off",
+                        selected = hapticsEnabled,
+                        icon = Icons.Rounded.Vibration,
+                        onClick = ::toggleHaptics
+                    )
                     GlassActionPill(
                         label = "Deck",
                         selected = showPortraitDeckOverlay,
@@ -903,6 +955,18 @@ private fun SpacesGestureStrip(
     }
 }
 
+private class FrostTrailNode(
+    val x: Float,
+    val y: Float,
+    val prevX: Float,
+    val prevY: Float,
+    val hasPrev: Boolean,
+    val timeNs: Long,
+    val radiusPx: Float
+)
+
+private const val FROST_REFROST_DURATION_NS = 1_650_000_000L
+
 @Composable
 private fun MultiTouchTrackpadSurface(
     threeFingerMode: ThreeFingerMode,
@@ -916,20 +980,63 @@ private fun MultiTouchTrackpadSurface(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val baseFingerRadiusPx = with(density) { 26.dp.toPx() }
+    val minTrailSpacingPx = with(density) { 5.dp.toPx() }
+
     val activePointsState = remember { mutableStateOf<List<Offset>>(emptyList()) }
     val holdProgressState = remember { mutableFloatStateOf(0f) }
     val holdCenterState = remember { mutableStateOf<Offset?>(null) }
     var hasActiveTouch by remember { mutableStateOf(false) }
 
+    // Zero-recomposition frosted-glass wipe trail state (read ONLY inside Canvas draw pass!)
+    val frostTrail = remember { ArrayList<FrostTrailNode>(220) }
+    val activePointerLastPos = remember { HashMap<Long, Offset>(8) }
+    val frostClockNanos = remember { mutableLongStateOf(0L) }
+    var frostAnimActive by remember { mutableStateOf(false) }
+
+    // Auto-sleeping Choreographer clock: ticks smoothly while frost is melting/re-frosting,
+    // and sleeps completely (0% CPU/GPU) as soon as the glass has fully frosted back over!
+    LaunchedEffect(frostAnimActive) {
+        if (!frostAnimActive) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { /* sync to display vsync */ }
+            val nowNs = System.nanoTime()
+            frostClockNanos.longValue = nowNs
+            val cutoff = nowNs - FROST_REFROST_DURATION_NS
+            while (frostTrail.isNotEmpty() && frostTrail[0].timeNs < cutoff) {
+                frostTrail.removeAt(0)
+            }
+            if (frostTrail.isEmpty() && activePointsState.value.isEmpty()) {
+                frostAnimActive = false
+                break
+            }
+        }
+    }
+
+    val surfaceShape = RoundedCornerShape(24.dp)
+
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
+            .clip(surfaceShape)
+            // Deep, vibrant clear-glass base revealed wherever your finger wipes away the frost!
             .background(
                 Brush.verticalGradient(
-                    listOf(surfaceTop, surfaceBottom)
+                    listOf(
+                        Color(0xFF0A1424),
+                        Color(0xFF070F1C)
+                    )
                 )
             )
-            .border(1.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        surfaceTop.copy(alpha = 0.92f),
+                        accentColor.copy(alpha = 0.24f),
+                        surfaceBottom.copy(alpha = 0.95f)
+                    )
+                )
+            )
             .systemGestureExclusion()
             .pointerInput(threeFingerMode, enableHoldForDeck) {
                 awaitPointerEventScope {
@@ -967,6 +1074,45 @@ private fun MultiTouchTrackpadSurface(
                             hasActiveTouch = touching
                         }
                         activePointsState.value = if (touching) active.map { it.position } else emptyList()
+
+                        // Record finger-wiped frost marks per pointerId (supports multi-finger parallel ribbons!)
+                        val nowNs = System.nanoTime()
+                        if (touching) {
+                            var anyAdded = false
+                            val activeIds = HashSet<Long>(active.size * 2)
+                            for (c in active) {
+                                val pid = c.id.value
+                                activeIds.add(pid)
+                                val pos = c.position
+                                val prev = activePointerLastPos[pid]
+                                if (prev == null || hypot(pos.x - prev.x, pos.y - prev.y) >= minTrailSpacingPx) {
+                                    val radius = if (active.size >= 2) baseFingerRadiusPx * 0.90f else baseFingerRadiusPx
+                                    frostTrail.add(
+                                        FrostTrailNode(
+                                            x = pos.x,
+                                            y = pos.y,
+                                            prevX = prev?.x ?: pos.x,
+                                            prevY = prev?.y ?: pos.y,
+                                            hasPrev = prev != null,
+                                            timeNs = nowNs,
+                                            radiusPx = radius
+                                        )
+                                    )
+                                    if (frostTrail.size > 200) {
+                                        frostTrail.removeAt(0)
+                                    }
+                                    activePointerLastPos[pid] = pos
+                                    anyAdded = true
+                                }
+                            }
+                            activePointerLastPos.keys.retainAll(activeIds)
+                            if (anyAdded || !frostAnimActive) {
+                                frostClockNanos.longValue = nowNs
+                                if (!frostAnimActive) frostAnimActive = true
+                            }
+                        } else if (activePointerLastPos.isNotEmpty()) {
+                            activePointerLastPos.clear()
+                        }
 
                         if (active.isNotEmpty()) {
                             val now = System.currentTimeMillis()
@@ -1276,21 +1422,47 @@ private fun MultiTouchTrackpadSurface(
                 }
             }
     ) {
-        // Static dot grid drawn ONCE (never reads activePoints -> zero 120Hz redraw overhead!)
-        StaticTrackpadDotGrid(modifier = Modifier.fillMaxSize())
+        // 1. Underlying clear glass luminous micro-grid + glossy reflection (revealed where frost is wiped!)
+        ClearGlassUnderlay(
+            accentColor = accentColor,
+            modifier = Modifier.fillMaxSize()
+        )
 
-        // Lightweight touch-ring overlay (reads state only in draw phase — zero recomposition!)
+        // 2. Real frosted-glass coating with procedural ice grain + BlendMode.DstOut finger-wiped trail
+        //    that organically melts clear under your swipe and re-frosts smoothly back over ~1.55s!
+        FrostedGlassTrailLayer(
+            frostTrail = frostTrail,
+            activePointsProvider = { activePointsState.value },
+            clockNanosProvider = { frostClockNanos.longValue },
+            accentColor = accentColor,
+            fingerRadiusPx = baseFingerRadiusPx,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 3. Subtle specular fingertip ring + hold-for-Deck progress + beveled frosted glass edge rim
         TrackpadTouchOverlay(
             activePointsProvider = { activePointsState.value },
             holdCenterProvider = { holdCenterState.value },
             holdProgressProvider = { holdProgressState.floatValue },
             ringColor = accentColor,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .border(
+                    width = 1.25.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.44f),
+                            accentColor.copy(alpha = 0.36f),
+                            Color.White.copy(alpha = 0.16f)
+                        )
+                    ),
+                    shape = surfaceShape
+                )
         )
 
         if (!hasActiveTouch) {
             Surface(
-                color = Color(0x55081018),
+                color = Color(0x66081018),
                 shape = CircleShape,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1303,7 +1475,7 @@ private fun MultiTouchTrackpadSurface(
                         "1F Move/Drag · 2F Scroll/Pinch · Top Bar / 4F = Spaces"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.68f),
+                    color = Color.White.copy(alpha = 0.78f),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -1311,19 +1483,206 @@ private fun MultiTouchTrackpadSurface(
     }
 }
 
+private fun createFrostNoiseShaderBrush(): ShaderBrush {
+    val size = 192
+    val pixels = IntArray(size * size)
+    var seed = 0x5A17C93B
+    for (i in pixels.indices) {
+        // Fast deterministic xorshift32 crystalline frost micro-grain
+        seed = seed xor (seed shl 13)
+        seed = seed xor (seed ushr 17)
+        seed = seed xor (seed shl 5)
+        val v = (seed ushr 24) and 0xFF
+        pixels[i] = when {
+            v > 234 -> (0x3A shl 24) or 0xFFFFFF // crisp ice crystal sparkle
+            v > 188 -> (0x22 shl 24) or 0xEEF6FF // bright frosted grain
+            v > 115 -> (0x14 shl 24) or 0xD8E8FA // soft mist grain
+            v < 34  -> (0x18 shl 24) or 0x94B4D8 // subtle etched depth pore
+            else    -> (0x0A shl 24) or 0xE2EEFC
+        }
+    }
+    val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    val shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    return ShaderBrush(shader)
+}
+
 @Composable
-private fun StaticTrackpadDotGrid(modifier: Modifier = Modifier) {
+private fun ClearGlassUnderlay(
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
     Canvas(modifier = modifier) {
-        val step = 28.dp.toPx()
-        val dotColor = Color(0x1EFFFFFF)
+        // Subtle glossy diagonal sheen revealed cleanly whenever the frost is wiped away
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = 0.28f),
+                    Color.Transparent,
+                    accentColor.copy(alpha = 0.16f)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height)
+            )
+        )
+        // Sharp luminous micro-dot grid underneath the frost
+        val step = 26.dp.toPx()
+        val dotColor = accentColor.copy(alpha = 0.42f)
+        val dotHighlight = Color.White.copy(alpha = 0.24f)
         var x = step
         while (x < size.width) {
             var y = step
             while (y < size.height) {
-                drawCircle(color = dotColor, radius = 1.5f, center = Offset(x, y))
+                drawCircle(color = dotColor, radius = 2.0f, center = Offset(x, y))
+                drawCircle(color = dotHighlight, radius = 0.9f, center = Offset(x, y))
                 y += step
             }
             x += step
+        }
+    }
+}
+
+@Composable
+private fun FrostedGlassTrailLayer(
+    frostTrail: List<FrostTrailNode>,
+    activePointsProvider: () -> List<Offset>,
+    clockNanosProvider: () -> Long,
+    accentColor: Color,
+    fingerRadiusPx: Float,
+    modifier: Modifier = Modifier
+) {
+    val frostGrainBrush = remember { createFrostNoiseShaderBrush() }
+
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            // Required so BlendMode.DstOut erases ONLY the frost sheet, exposing the clear glass underneath!
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+    ) {
+        val nowNs = clockNanosProvider()
+        val activePts = activePointsProvider()
+
+        // 1. Milky translucent frosted glass base coat (diffuses the glowing clear layer beneath)
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0x7AEAF4FF),
+                    Color(0x62D3E3F7),
+                    Color(0x70BED5F0)
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, size.height)
+            )
+        )
+        // Gentle ping-health tint infused into the frost sheet
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = 0.16f),
+                    Color(0x220E182A),
+                    accentColor.copy(alpha = 0.12f)
+                )
+            )
+        )
+        // Top-edge frosted specular reflection band
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.28f),
+                    Color.White.copy(alpha = 0.06f),
+                    Color.Transparent
+                ),
+                startY = 0f,
+                endY = size.height * 0.28f
+            )
+        )
+        // Procedural etched frosted-glass crystalline micro-grain
+        drawRect(brush = frostGrainBrush, alpha = 1f)
+
+        // 2. Wipe crystal-clear marks through the frost sheet along each finger swipe!
+        val n = frostTrail.size
+        if (n > 0) {
+            for (i in 0 until n) {
+                val cur = frostTrail[i]
+                val rawLife = (1f - (nowNs - cur.timeNs).toFloat() / FROST_REFROST_DURATION_NS).coerceIn(0f, 1f)
+                if (rawLife <= 0.005f) continue
+
+                // Smoothstep ease: stays crisp behind fingertip, then frost creeps back organically from edges inward
+                val clear = rawLife * rawLife * (3f - 2f * rawLife)
+                val widthScale = 0.38f + 0.62f * sqrt(clear)
+                val r = cur.radiusPx * widthScale
+
+                if (cur.hasPrev) {
+                    val p0 = Offset(cur.prevX, cur.prevY)
+                    val p1 = Offset(cur.x, cur.y)
+                    // 3 concentric soft feathered DstOut passes = realistic melted-frost edge with zero allocation!
+                    drawLine(
+                        color = Color.White.copy(alpha = (0.24f * clear).coerceIn(0f, 1f)),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = r * 2.10f,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = (0.56f * clear).coerceIn(0f, 1f)),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = r * 1.40f,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = (0.96f * clear).coerceIn(0f, 1f)),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = r * 0.88f,
+                        cap = StrokeCap.Round,
+                        blendMode = BlendMode.DstOut
+                    )
+                } else {
+                    val center = Offset(cur.x, cur.y)
+                    drawCircle(
+                        color = Color.White.copy(alpha = (0.26f * clear).coerceIn(0f, 1f)),
+                        radius = r * 1.05f,
+                        center = center,
+                        blendMode = BlendMode.DstOut
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = (0.58f * clear).coerceIn(0f, 1f)),
+                        radius = r * 0.72f,
+                        center = center,
+                        blendMode = BlendMode.DstOut
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = (0.96f * clear).coerceIn(0f, 1f)),
+                        radius = r * 0.45f,
+                        center = center,
+                        blendMode = BlendMode.DstOut
+                    )
+                }
+            }
+        }
+
+        // Keep glass directly beneath stationary held fingertips crystal-clear
+        for (pt in activePts) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.28f),
+                radius = fingerRadiusPx * 1.15f,
+                center = pt,
+                blendMode = BlendMode.DstOut
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.62f),
+                radius = fingerRadiusPx * 0.78f,
+                center = pt,
+                blendMode = BlendMode.DstOut
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.96f),
+                radius = fingerRadiusPx * 0.48f,
+                center = pt,
+                blendMode = BlendMode.DstOut
+            )
         }
     }
 }
@@ -1339,12 +1698,18 @@ private fun TrackpadTouchOverlay(
     Canvas(modifier = modifier) {
         val points = activePointsProvider()
         for (pt in points) {
-            drawCircle(color = ringColor.copy(alpha = 0.24f), radius = 44f, center = pt)
+            // Delicate wet-glass rim around active fingertip (lets the cleared frost shine through!)
             drawCircle(
-                color = ringColor,
-                radius = 28f,
+                color = Color.White.copy(alpha = 0.14f),
+                radius = 38f,
                 center = pt,
-                style = Stroke(width = 3f)
+                style = Stroke(width = 1.5f)
+            )
+            drawCircle(
+                color = ringColor.copy(alpha = 0.62f),
+                radius = 24f,
+                center = pt,
+                style = Stroke(width = 2.2f)
             )
         }
 
@@ -1487,106 +1852,191 @@ private fun batteryAccentFor(b: BatteryTelemetry): Color = when {
 }
 
 @Composable
-private fun CutoutBatteryStrip(
+private fun rememberClockTime12h(): String {
+    val context = LocalContext.current
+    val formatter = remember { SimpleDateFormat("h:mm", Locale.getDefault()) }
+    var timeText by remember { mutableStateOf(formatter.format(Date())) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                timeText = formatter.format(Date())
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        context.registerReceiver(receiver, filter)
+        timeText = formatter.format(Date())
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {}
+        }
+    }
+    return timeText
+}
+
+@Composable
+private fun CutoutSafeAreaStrip(
+    clockTime: String,
     battery: BatteryTelemetry,
+    hapticsEnabled: Boolean,
+    accentColor: Color,
+    onToggleHaptics: () -> Unit,
     stripWidth: androidx.compose.ui.unit.Dp
 ) {
-    val accent = batteryAccentFor(battery)
+    val batAccent = batteryAccentFor(battery)
     val shortPower = when {
         battery.isFull && battery.isCharging -> "FULL"
         battery.isCharging -> "CHG"
         else -> "BAT"
     }
 
-    // Occupies the landscape camera-cutout edge cleanly:
-    // Top block sits above the center punch-hole; bottom block sits below it!
+    // Occupies the landscape camera-cutout safe area edge cleanly:
+    // Top block (above center punch-hole): 12h Clock + Battery & Health
+    // Center open gap: left clear for the camera punch-hole
+    // Bottom block (below center punch-hole): Haptic On/Off Toggle
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .width(stripWidth)
             .fillMaxHeight()
-            .padding(vertical = 8.dp, horizontal = 2.dp)
+            .padding(vertical = 6.dp, horizontal = 2.dp)
     ) {
-        // Top half (above punch-hole): Battery icon + percentage + CHG/BAT badge
+        // Top half (above punch-hole): 12h Time (no AM/PM) + Battery & Health
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x66080E18))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                    .padding(vertical = 5.dp, horizontal = 2.dp)
+            ) {
+                Text(
+                    text = clockTime,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x55080E18))
+                    .border(
+                        1.dp,
+                        if (battery.isHealthWarning) Color(0x66FB7185) else batAccent.copy(alpha = 0.34f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(vertical = 6.dp, horizontal = 2.dp)
+            ) {
+                Icon(
+                    imageVector = batteryIconFor(battery),
+                    contentDescription = battery.stateLabel,
+                    tint = batAccent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "${battery.percent}%",
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = shortPower,
+                    color = batAccent,
+                    fontSize = 7.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.4.sp,
+                    maxLines = 1
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(if (battery.isHealthWarning) Color(0xFFFB7185) else Color(0xFF34D399))
+                    )
+                    Text(
+                        text = if (battery.tempC > 0f) "${battery.tempC.roundToInt()}°" else battery.healthLabel,
+                        color = if (battery.isHealthWarning) Color(0xFFFB7185) else Color.White.copy(alpha = 0.72f),
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Open center gap intentionally left clear for the camera punch-hole
+
+        // Bottom half (below punch-hole): Haptic On/Off Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x55080E18))
-                .border(1.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
-                .padding(vertical = 8.dp, horizontal = 2.dp)
+                .background(
+                    if (hapticsEnabled) accentColor.copy(alpha = 0.22f) else Color(0x55080E18)
+                )
+                .border(
+                    1.dp,
+                    if (hapticsEnabled) accentColor.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
+                    RoundedCornerShape(12.dp)
+                )
+                .clickable(onClick = onToggleHaptics)
+                .padding(vertical = 9.dp, horizontal = 2.dp)
         ) {
             Icon(
-                imageVector = batteryIconFor(battery),
-                contentDescription = battery.stateLabel,
-                tint = accent,
+                imageVector = Icons.Rounded.Vibration,
+                contentDescription = if (hapticsEnabled) "Disable Haptics" else "Enable Haptics",
+                tint = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.36f),
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = "${battery.percent}%",
-                color = Color.White,
-                fontSize = 10.sp,
+                text = "HAP",
+                color = if (hapticsEnabled) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.44f),
+                fontSize = 7.5.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-            Text(
-                text = shortPower,
-                color = accent,
-                fontSize = 8.sp,
-                fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.4.sp,
                 maxLines = 1
             )
-        }
-
-        // Open center gap intentionally left clear for the camera punch-hole
-
-        // Bottom half (below punch-hole): Battery health + temperature
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x55080E18))
-                .border(
-                    1.dp,
-                    if (battery.isHealthWarning) Color(0x66FB7185) else Color.White.copy(alpha = 0.14f),
-                    RoundedCornerShape(12.dp)
-                )
-                .padding(vertical = 8.dp, horizontal = 2.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (battery.isHealthWarning) Color(0xFFFB7185) else Color(0xFF34D399))
-            )
             Text(
-                text = battery.healthLabel,
-                color = if (battery.isHealthWarning) Color(0xFFFB7185) else Color.White.copy(alpha = 0.88f),
+                text = if (hapticsEnabled) "ON" else "OFF",
+                color = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.40f),
                 fontSize = 8.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 1
             )
-            if (battery.tempC > 0f) {
-                Text(
-                    text = "${battery.tempC.roundToInt()}°C",
-                    color = Color.White.copy(alpha = 0.58f),
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
         }
     }
 }
 
 @Composable
 private fun BatteryHealthPill(
+    clockTime: String,
     battery: BatteryTelemetry,
     modifier: Modifier = Modifier
 ) {
@@ -1602,6 +2052,19 @@ private fun BatteryHealthPill(
             .border(1.dp, accent.copy(alpha = 0.36f), CircleShape)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
+        Text(
+            text = clockTime,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1
+        )
+        Text(
+            text = "·",
+            color = Color.White.copy(alpha = 0.45f),
+            fontSize = 11.sp
+        )
         Icon(
             imageVector = batteryIconFor(battery),
             contentDescription = battery.stateLabel,
