@@ -55,6 +55,7 @@ public final class MacDeckManager: ObservableObject {
 
     private let multiplexer: ChannelMultiplexer
     private var iconCache: [String: String] = [:]
+    private var sentIconBundleIDs: Set<String> = []
     private var priorFrames: [String: CGRect] = [:]
     private var lastKnownFullscreen: [String: Bool] = [:]
     private var lastKnownDisplayIndex: [String: Int] = [:]
@@ -141,6 +142,7 @@ public final class MacDeckManager: ObservableObject {
 
     public func syncDeckStateToAndroid() {
         accessibilityGranted = AXIsProcessTrusted()
+        sentIconBundleIDs.removeAll()
         rebuildDeckItems(broadcast: true, forceBroadcast: true)
     }
 
@@ -553,7 +555,8 @@ public final class MacDeckManager: ObservableObject {
             guard let url = appURL(for: bundleId) else { continue }
             let name = installedApps.first(where: { $0.bundleId == bundleId })?.name
                 ?? url.deletingPathExtension().lastPathComponent
-            let icon = cachedPngIcon(bundleId: bundleId, appURL: url)
+            let shouldIncludeIcon = !sentIconBundleIDs.contains(bundleId)
+            let icon = shouldIncludeIcon ? cachedPngIcon(bundleId: bundleId, appURL: url) : nil
             let runningApp = runningByBundle[bundleId]
             let isRunning = (runningApp != nil)
 
@@ -612,6 +615,9 @@ public final class MacDeckManager: ObservableObject {
         }
 
         if broadcast && (forceBroadcast || changed) {
+            for item in items where item.iconPngBase64 != nil {
+                sentIconBundleIDs.insert(item.bundleId)
+            }
             multiplexer.sendJSON(
                 DeckStateMessage(apps: items),
                 channel: .control,

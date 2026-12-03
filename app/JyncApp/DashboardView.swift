@@ -408,8 +408,13 @@ private struct LuminousSidebarRail: View {
 
     private var footerSubtitle: String {
         if !adbInstaller.isInstalled { return "Install required" }
-        if adb.muxState == .connected { return adb.activeDevice?.serial ?? "127.0.0.1:27183" }
-        return "Connect to unlock"
+        if adb.muxState == .connected {
+            if adb.transportMode == "direct_lan" {
+                return "Direct LAN UDP · jyncd"
+            }
+            return adb.isBackendRunning ? "ADB Tunnel · jyncd :27186" : (adb.activeDevice?.serial ?? "127.0.0.1:27183")
+        }
+        return adb.isBackendRunning ? "jyncd :27186 · Ready" : "Connect to unlock"
     }
 }
 

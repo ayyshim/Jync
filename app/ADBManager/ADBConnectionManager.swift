@@ -3,8 +3,12 @@ import AppKit
 import Combine
 import Multiplexer
 
-/// High-level wireless ADB lifecycle manager handling mDNS discovery, pairing,
-/// loopback tunnel orchestration, and automatic reconnection on sleep or port changes.
+/// High-level connection lifecycle manager.
+///
+/// Primary mode: supervises the local Go `jyncd` backend daemon (`http://127.0.0.1:27186`,
+/// Direct LAN UDP `:27185`, ADB tunnel `:27183`) so ADB orchestration and split LAN/ADB
+/// transports run off the Swift UI process.
+/// Fallback mode: runs local `ADBRunner` directly if the `jyncd` binary is unavailable.
 @MainActor
 public final class ADBConnectionManager: ObservableObject {
     @Published public private(set) var discoveredServices: [ADBDiscoveredService] = []
@@ -12,19 +16,25 @@ public final class ADBConnectionManager: ObservableObject {
     @Published public private(set) var activeDevice: ADBDevice?
     @Published public private(set) var muxState: MultiplexerState = .disconnected
     @Published public private(set) var lastLogMessage: String = "Idle"
+    @Published public private(set) var isBackendRunning: Bool = false
+    @Published public private(set) var transportMode: String = "disconnected" // "direct_lan", "adb_tunnel", "disconnected"
+    @Published public private(set) var backendRttMs: Int?
 
     public let localMuxPort: UInt16
     public let reverseFallbackPort: UInt16
     public let runner: ADBRunner
     public let multiplexer: ChannelMultiplexer
+    public let backend: JyncBackendClient
 
     private let discovery = ADBDiscovery()
     private var bonjourServices: [ADBDiscoveredService] = []
     private var adbMdnsServices: [ADBDiscoveredService] = []
     private var reconnectTask: Task<Void, Never>?
+    private var statusPollTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
     private var autoConnectEnabled: Bool = true
     private var isEstablishingTunnel: Bool = false
+    private var wsTransportConnected: Bool = false
 
     public init(
         adbPath: String? = nil,
@@ -36,25 +46,46 @@ public final class ADBConnectionManager: ObservableObject {
         self.localMuxPort = localMuxPort
         self.reverseFallbackPort = reverseFallbackPort
         self.multiplexer = multiplexer
+        self.backend = JyncBackendClient(port: 27186)
 
         multiplexer.onStateChange { [weak self] newState in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.wsTransportConnected = (newState == .connected)
+
+                if self.isBackendRunning {
+                    // In Go jyncd mode, muxState tracks end-to-end Android reachability
+                    // (both /ws/mac AND Android linked to jyncd).
+                    if newState != .connected {
+                        self.muxState = .disconnected
+                        if self.autoConnectEnabled {
+                            self.scheduleBackendWSReconnect()
+                        }
+                    } else if let snap = self.backend.status,
+                              snap.adbConnected || snap.lanWsConnected || snap.lanUdpActive {
+                        self.muxState = .connected
+                    }
+                    return
+                }
+
+                // Direct Swift ADB fallback mode
                 let previous = self.muxState
                 self.muxState = newState
                 switch newState {
                 case .connected:
                     self.reconnectTask?.cancel()
+                    self.transportMode = "adb_tunnel"
                     if let dev = self.activeDevice {
                         self.lastLogMessage = "Connected to \(dev.displayName) via 127.0.0.1:\(self.localMuxPort)"
                     }
                 case .failed(let reason):
+                    self.transportMode = "disconnected"
                     self.lastLogMessage = "Tunnel interrupted: \(reason)"
                     if self.autoConnectEnabled {
                         self.scheduleAutoReconnect()
                     }
                 case .disconnected:
-                    // Re-attempt automatically if the companion socket was not listening yet or closed.
+                    self.transportMode = "disconnected"
                     if self.autoConnectEnabled && previous != .disconnected {
                         self.lastLogMessage = "Waiting for Android Companion…"
                         self.scheduleAutoReconnect()
@@ -72,8 +103,12 @@ public final class ADBConnectionManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.autoConnectEnabled else { return }
-                self.lastLogMessage = "macOS woke from sleep — verifying ADB tunnel"
-                self.scheduleAutoReconnect()
+                self.lastLogMessage = "macOS woke from sleep — verifying connection"
+                if self.isBackendRunning {
+                    await self.pollBackendStatusOnce()
+                } else {
+                    self.scheduleAutoReconnect()
+                }
             }
         }
     }
@@ -81,9 +116,17 @@ public final class ADBConnectionManager: ObservableObject {
     deinit {
         discovery.stop()
         reconnectTask?.cancel()
+        statusPollTask?.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
+    }
+
+    public func shutdown() {
+        statusPollTask?.cancel()
+        reconnectTask?.cancel()
+        multiplexer.disconnect()
+        backend.shutdown()
     }
 
     public func startDiscovery() {
@@ -95,8 +138,19 @@ public final class ADBConnectionManager: ObservableObject {
                 self.mergeDiscoveredServices()
             }
         }
-        Task {
-            await refreshDevices(autoConnect: true)
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let daemonReady = await self.backend.ensureStarted()
+            self.isBackendRunning = daemonReady
+            if daemonReady {
+                self.lastLogMessage = "jyncd active (:27186 WS / :27185 UDP)"
+                self.multiplexer.connectWebSocket(url: self.backend.wsMacURL)
+                self.startBackendStatusLoop()
+                await self.refreshDevices(autoConnect: true)
+            } else {
+                await self.refreshDevices(autoConnect: true)
+            }
         }
     }
 
@@ -105,6 +159,25 @@ public final class ADBConnectionManager: ObservableObject {
     }
 
     public func refreshDevices(autoConnect: Bool = true) async {
+        if isBackendRunning {
+            do {
+                let res = try await backend.fetchDevices()
+                self.devices = res.devices.map { $0.toADBDevice() }
+                self.adbMdnsServices = res.services.map { $0.toADBService() }
+                self.mergeDiscoveredServices()
+                await pollBackendStatusOnce()
+                if autoConnect && autoConnectEnabled && muxState != .connected {
+                    if let dev = pickPreferredOnlineDevice(from: self.devices) {
+                        try? await establishTunnel(for: dev)
+                    }
+                }
+                return
+            } catch {
+                self.lastLogMessage = error.localizedDescription
+            }
+        }
+
+        // Local Swift ADB fallback
         do {
             let list = try await runner.devices()
             self.devices = list
@@ -133,6 +206,12 @@ public final class ADBConnectionManager: ObservableObject {
 
     public func pair(host: String, port: Int, code: String) async throws -> String {
         lastLogMessage = "Pairing with \(host):\(port)…"
+        if isBackendRunning {
+            let output = try await backend.pair(host: host, port: port, code: code)
+            lastLogMessage = output
+            await refreshDevices(autoConnect: true)
+            return output
+        }
         let output = try await runner.pair(host: host, port: port, code: code)
         lastLogMessage = output
         await refreshDevices(autoConnect: true)
@@ -142,6 +221,15 @@ public final class ADBConnectionManager: ObservableObject {
     public func connectAndEstablishTunnel(host: String, port: Int) async throws {
         autoConnectEnabled = true
         lastLogMessage = "Connecting to \(host):\(port)…"
+        if isBackendRunning {
+            try await backend.connect(host: host, port: port)
+            if !wsTransportConnected {
+                multiplexer.connectWebSocket(url: backend.wsMacURL)
+            }
+            await pollBackendStatusOnce()
+            return
+        }
+
         let result = try await runner.connect(host: host, port: port)
         lastLogMessage = result
         let list = try await runner.devices()
@@ -163,6 +251,16 @@ public final class ADBConnectionManager: ObservableObject {
 
         autoConnectEnabled = true
         activeDevice = device
+
+        if isBackendRunning {
+            try await backend.connect(serial: device.serial)
+            if !wsTransportConnected {
+                multiplexer.connectWebSocket(url: backend.wsMacURL)
+            }
+            await pollBackendStatusOnce()
+            return
+        }
+
         try await runner.forward(serial: device.serial, localPort: localMuxPort, remoteAbstract: "jync_mux")
         try? await runner.reverse(serial: device.serial, remotePort: reverseFallbackPort, localPort: reverseFallbackPort)
         lastLogMessage = "Loopback tunnel active on 127.0.0.1:\(localMuxPort) (\(device.displayName))"
@@ -172,11 +270,86 @@ public final class ADBConnectionManager: ObservableObject {
     public func disconnect() {
         autoConnectEnabled = false
         reconnectTask?.cancel()
+        if isBackendRunning {
+            Task { await backend.disconnect() }
+            muxState = .disconnected
+            transportMode = "disconnected"
+            backendRttMs = nil
+            lastLogMessage = "Disconnected"
+            return
+        }
         multiplexer.disconnect()
         lastLogMessage = "Disconnected"
     }
 
-    /// Re-resolves wireless debugging endpoints after Doze/sleep port rotation or companion startup.
+    public func launchApp(packageName: String) {
+        if isBackendRunning {
+            Task { await backend.launchApp(packageName: packageName) }
+            return
+        }
+        guard let serial = activeDevice?.serial else { return }
+        let r = runner
+        Task { _ = try? await r.launchApp(serial: serial, packageName: packageName) }
+    }
+
+    public func forceStopApp(packageName: String) {
+        if isBackendRunning {
+            Task { await backend.forceStopApp(packageName: packageName) }
+            return
+        }
+        guard let serial = activeDevice?.serial else { return }
+        let r = runner
+        Task { _ = try? await r.forceStopApp(serial: serial, packageName: packageName) }
+    }
+
+    // MARK: - Go jyncd Status Polling
+
+    private func startBackendStatusLoop() {
+        statusPollTask?.cancel()
+        statusPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.pollBackendStatusOnce()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+    }
+
+    private func pollBackendStatusOnce() async {
+        guard let snap = await backend.fetchStatus() else {
+            isBackendRunning = false
+            return
+        }
+        isBackendRunning = true
+        transportMode = snap.transportMode
+        backendRttMs = snap.rttMs >= 0 ? snap.rttMs : nil
+        if let dev = snap.activeDevice {
+            activeDevice = dev.toADBDevice()
+        }
+        lastLogMessage = snap.lastMessage
+
+        let androidLinked = snap.adbConnected || snap.lanWsConnected || snap.lanUdpActive
+        if androidLinked {
+            if !wsTransportConnected {
+                multiplexer.connectWebSocket(url: backend.wsMacURL)
+            } else if muxState != .connected {
+                muxState = .connected
+            }
+        } else if muxState != .disconnected {
+            muxState = .disconnected
+        }
+    }
+
+    private func scheduleBackendWSReconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, self.isBackendRunning, self.autoConnectEnabled, !self.wsTransportConnected else { return }
+            self.multiplexer.connectWebSocket(url: self.backend.wsMacURL)
+        }
+    }
+
+    /// Re-resolves wireless debugging endpoints in local Swift ADB fallback mode.
     public func scheduleAutoReconnect() {
         guard autoConnectEnabled else { return }
         reconnectTask?.cancel()
@@ -196,7 +369,6 @@ public final class ADBConnectionManager: ObservableObject {
 
     private func pickPreferredOnlineDevice(from list: [ADBDevice]) -> ADBDevice? {
         let online = list.filter(\.isOnline)
-        // Prefer explicit host:port or USB serial over mDNS service-name serials when both appear.
         return online.first(where: { !$0.serial.contains("._adb-tls-") }) ?? online.first
     }
 

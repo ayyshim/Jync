@@ -19,6 +19,11 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/JyncApp"
 
+if command -v go >/dev/null 2>&1 && [ -d "$SCRIPT_DIR/../server" ]; then
+    echo "Building Go jyncd daemon..."
+    (cd "$SCRIPT_DIR/../server" && go build -buildvcs=false -o "$APP_DIR/Contents/Resources/jyncd" ./cmd/jyncd)
+fi
+
 cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

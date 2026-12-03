@@ -45,19 +45,11 @@ public final class JyncCoordinator: ObservableObject {
         }
 
         windows.onLaunchPackageViaADB = { [weak self] packageName in
-            guard let self, let serial = self.adb.activeDevice?.serial else { return }
-            let runner = self.adb.runner
-            Task {
-                _ = try? await runner.launchApp(serial: serial, packageName: packageName)
-            }
+            self?.adb.launchApp(packageName: packageName)
         }
 
         windows.onClosePackageViaADB = { [weak self] packageName in
-            guard let self, let serial = self.adb.activeDevice?.serial else { return }
-            let runner = self.adb.runner
-            Task {
-                _ = try? await runner.forceStopApp(serial: serial, packageName: packageName)
-            }
+            self?.adb.forceStopApp(packageName: packageName)
         }
 
         mux.register(channel: .control) { [weak self] frame in
@@ -86,10 +78,20 @@ public final class JyncCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        adb.$backendRttMs
+            .sink { [weak self] ms in
+                if let ms { self?.rttMs = ms }
+            }
+            .store(in: &cancellables)
+
         if adbInstaller.isInstalled {
             adb.startDiscovery()
         }
         notifications.requestAuthorization()
+    }
+
+    public func shutdown() {
+        adb.shutdown()
     }
 
     public func installADBAndStart() async {
@@ -114,6 +116,8 @@ public final class JyncCoordinator: ObservableObject {
             if let hello = multiplexer.decodeJSON(HelloMessage.self, from: frame) {
                 peerDeviceName = hello.deviceName
                 peerOSVersion = hello.osVersion
+                windows.requestAppCatalog()
+                deck.syncDeckStateToAndroid()
             }
         case .ping:
             if let ping = multiplexer.decodeJSON(PingPongMessage.self, from: frame) {

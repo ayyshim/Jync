@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// Connection lifecycle state for the multiplexed loopback socket.
+/// Connection lifecycle state for the multiplexed transport.
 public enum MultiplexerState: Equatable, Sendable {
     case disconnected
     case connecting
@@ -9,8 +9,8 @@ public enum MultiplexerState: Equatable, Sendable {
     case failed(String)
 }
 
-/// Manages a single TCP loopback connection to the ADB-forwarded Android companion
-/// and routes framed binary + JSON packets to per-channel handlers.
+/// Manages the local transport to `jyncd` (`ws://127.0.0.1:27186/ws/mac`) or direct ADB loopback TCP
+/// (`127.0.0.1:27183`) and routes framed binary + JSON packets to per-channel handlers.
 public final class ChannelMultiplexer: @unchecked Sendable {
     public typealias FrameHandler = @Sendable (WireFrame) -> Void
     public typealias StateHandler = @Sendable (MultiplexerState) -> Void
@@ -20,6 +20,7 @@ public final class ChannelMultiplexer: @unchecked Sendable {
     private let jsonDecoder = JSONDecoder()
 
     private var connection: NWConnection?
+    private var isWebSocketMode: Bool = false
     private var parser = WireFrameParser()
     private var sequences: [ChannelID: UInt32] = [:]
     private var handlers: [ChannelID: FrameHandler] = [:]
@@ -47,11 +48,55 @@ public final class ChannelMultiplexer: @unchecked Sendable {
         }
     }
 
-    /// Connects to the local loopback endpoint established via `adb forward tcp:<port> localabstract:jync_mux`.
+    /// Connects to Go `jyncd` over native localhost WebSocket (`ws://127.0.0.1:27186/ws/mac`).
+    public func connectWebSocket(url: URL = URL(string: "ws://127.0.0.1:27186/ws/mac")!) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.teardownLocked()
+            self.isWebSocketMode = true
+            self.state = .connecting
+
+            let tcpOptions = NWProtocolTCP.Options()
+            tcpOptions.noDelay = true
+            tcpOptions.enableKeepalive = true
+
+            let wsOptions = NWProtocolWebSocket.Options()
+            wsOptions.autoReplyPing = true
+            wsOptions.maximumMessageSize = 20 * 1024 * 1024
+
+            let params = NWParameters(tls: nil, tcp: tcpOptions)
+            params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+
+            let conn = NWConnection(to: .url(url), using: params)
+            self.connection = conn
+
+            conn.stateUpdateHandler = { [weak self] newState in
+                guard let self else { return }
+                switch newState {
+                case .ready:
+                    self.state = .connected
+                    self.receiveWebSocketLoopLocked(conn)
+                case .failed(let err):
+                    self.stopHeartbeatLocked()
+                    self.state = .failed(err.localizedDescription)
+                case .cancelled:
+                    self.stopHeartbeatLocked()
+                    self.state = .disconnected
+                default:
+                    break
+                }
+            }
+
+            conn.start(queue: self.queue)
+        }
+    }
+
+    /// Connects directly to the local ADB loopback endpoint (`adb forward tcp:<port> localabstract:jync_mux`).
     public func connect(host: String = "127.0.0.1", port: UInt16 = 27183) {
         queue.async { [weak self] in
             guard let self else { return }
             self.teardownLocked()
+            self.isWebSocketMode = false
             self.state = .connecting
 
             let nwHost = NWEndpoint.Host(host)
@@ -74,7 +119,7 @@ public final class ChannelMultiplexer: @unchecked Sendable {
                 case .ready:
                     self.state = .connected
                     self.startHeartbeatLocked()
-                    self.receiveLoopLocked(conn)
+                    self.receiveTCPLoopLocked(conn)
                 case .failed(let err):
                     self.stopHeartbeatLocked()
                     self.state = .failed(err.localizedDescription)
@@ -106,11 +151,22 @@ public final class ChannelMultiplexer: @unchecked Sendable {
 
             let frame = WireFrame(channel: channel, type: type, sequence: nextSeq, payload: payload)
             let bytes = frame.encode()
-            conn.send(content: bytes, completion: .contentProcessed { [weak self] error in
-                if let error {
-                    self?.state = .failed(error.localizedDescription)
-                }
-            })
+
+            if self.isWebSocketMode {
+                let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
+                let ctx = NWConnection.ContentContext(identifier: "jync_frame", metadata: [meta])
+                conn.send(content: bytes, contentContext: ctx, isComplete: true, completion: .contentProcessed { [weak self] error in
+                    if let error {
+                        self?.state = .failed(error.localizedDescription)
+                    }
+                })
+            } else {
+                conn.send(content: bytes, completion: .contentProcessed { [weak self] error in
+                    if let error {
+                        self?.state = .failed(error.localizedDescription)
+                    }
+                })
+            }
         }
     }
 
@@ -123,9 +179,39 @@ public final class ChannelMultiplexer: @unchecked Sendable {
         try? jsonDecoder.decode(type, from: frame.payload)
     }
 
-    // MARK: - Internal Queue-Isolated Helpers
+    // MARK: - Receive Loops
 
-    private func receiveLoopLocked(_ conn: NWConnection) {
+    private func receiveWebSocketLoopLocked(_ conn: NWConnection) {
+        conn.receiveMessage { [weak self] content, context, _, error in
+            guard let self else { return }
+            if let data = content, !data.isEmpty {
+                var singleParser = WireFrameParser()
+                singleParser.append(data)
+                if let frames = try? singleParser.nextFrames() {
+                    for frame in frames {
+                        self.handlers[frame.channel]?(frame)
+                    }
+                }
+            }
+
+            if let error {
+                self.teardownLocked()
+                self.state = .failed(error.localizedDescription)
+                return
+            }
+
+            if let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata,
+               wsMeta.opcode == .close {
+                self.teardownLocked()
+                self.state = .disconnected
+                return
+            }
+
+            self.receiveWebSocketLoopLocked(conn)
+        }
+    }
+
+    private func receiveTCPLoopLocked(_ conn: NWConnection) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] content, _, isComplete, error in
             guard let self else { return }
             if let data = content, !data.isEmpty {
@@ -154,7 +240,7 @@ public final class ChannelMultiplexer: @unchecked Sendable {
                 return
             }
 
-            self.receiveLoopLocked(conn)
+            self.receiveTCPLoopLocked(conn)
         }
     }
 

@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 final class JyncAppDelegate: NSObject, NSApplicationDelegate {
+    var onWillTerminate: (() -> Void)?
+
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -9,6 +11,10 @@ final class JyncAppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = icon
         }
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -30,6 +36,10 @@ struct JyncApp: App {
         Window("Jync", id: "dashboard") {
             DashboardView(coordinator: coordinator)
                 .onAppear {
+                    let coord = coordinator
+                    appDelegate.onWillTerminate = { [weak coord] in
+                        coord?.shutdown()
+                    }
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }
