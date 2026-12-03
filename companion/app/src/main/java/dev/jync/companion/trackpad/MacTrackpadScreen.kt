@@ -983,6 +983,12 @@ private fun MultiTouchTrackpadSurface(
     val density = LocalDensity.current
     val baseFingerRadiusPx = with(density) { 26.dp.toPx() }
     val minTrailSpacingPx = with(density) { 5.dp.toPx() }
+    val tapSlopPx = with(density) { 12.dp.toPx() }
+    val twoFingerTapSlopPx = with(density) { 10.dp.toPx() }
+    val twoFingerMinSpanPx = with(density) { 22.dp.toPx() }
+    val twoFingerMaxSpanPx = with(density) { 155.dp.toPx() }
+    val twoFingerMaxSpanChangePx = with(density) { 12.dp.toPx() }
+    val edgePalmMarginPx = with(density) { 14.dp.toPx() }
 
     val activePointsState = remember { mutableStateOf<List<Offset>>(emptyList()) }
     val holdProgressState = remember { mutableFloatStateOf(0f) }
@@ -1059,6 +1065,22 @@ private fun MultiTouchTrackpadSurface(
                     var fourFingerAccumDx = 0f
                     var fourFingerAccumDy = 0f
 
+                    // Precision 2-finger right-click guards (prevents thumb-split, palm/edge brush, & scroll-lift right clicks!)
+                    var secondFingerDownTime = 0L
+                    var twoFingerSimultaneousStart = 0L
+                    var twoFingerSimultaneousMs = 0L
+                    var initialTwoFingerSpan = 0f
+                    var maxTwoFingerSpanChange = 0f
+                    var twoFingerEdgeRejected = false
+                    var didTwoFingerScrollOrPinch = false
+
+                    fun isNearOuterEdge(pos: Offset): Boolean {
+                        val w = size.width.toFloat()
+                        val h = size.height.toFloat()
+                        return pos.x < edgePalmMarginPx || pos.x > (w - edgePalmMarginPx) ||
+                            pos.y < edgePalmMarginPx || pos.y > (h - edgePalmMarginPx)
+                    }
+
                     fun cancelHold() {
                         holdJob?.cancel()
                         holdJob = null
@@ -1129,6 +1151,13 @@ private fun MultiTouchTrackpadSurface(
                                 fourFingerAccumDy = 0f
                                 multiSwipeTriggered = false
                                 holdTriggered = false
+                                secondFingerDownTime = 0L
+                                twoFingerSimultaneousStart = 0L
+                                twoFingerSimultaneousMs = 0L
+                                initialTwoFingerSpan = 0f
+                                maxTwoFingerSpanChange = 0f
+                                twoFingerEdgeRejected = false
+                                didTwoFingerScrollOrPinch = false
 
                                 if (active.size == 1 && (now - lastSingleTapUpTime) in 35L..260L) {
                                     isTapDragging = true
@@ -1160,6 +1189,40 @@ private fun MultiTouchTrackpadSurface(
                                         }
                                     }
                                 }
+                            }
+
+                            if (active.size == 2) {
+                                if (secondFingerDownTime == 0L) {
+                                    secondFingerDownTime = now
+                                }
+                                if (twoFingerSimultaneousStart == 0L) {
+                                    twoFingerSimultaneousStart = now
+                                }
+                                val heldMs = now - twoFingerSimultaneousStart
+                                if (heldMs > twoFingerSimultaneousMs) {
+                                    twoFingerSimultaneousMs = heldMs
+                                }
+                                val spanNow = hypot(
+                                    active[0].position.x - active[1].position.x,
+                                    active[0].position.y - active[1].position.y
+                                )
+                                if (initialTwoFingerSpan == 0f) {
+                                    initialTwoFingerSpan = spanNow
+                                    if (isNearOuterEdge(active[0].position) || isNearOuterEdge(active[1].position)) {
+                                        twoFingerEdgeRejected = true
+                                    }
+                                } else {
+                                    val spanDelta = abs(spanNow - initialTwoFingerSpan)
+                                    if (spanDelta > maxTwoFingerSpanChange) {
+                                        maxTwoFingerSpanChange = spanDelta
+                                    }
+                                }
+                            } else if (twoFingerSimultaneousStart != 0L) {
+                                val heldMs = now - twoFingerSimultaneousStart
+                                if (heldMs > twoFingerSimultaneousMs) {
+                                    twoFingerSimultaneousMs = heldMs
+                                }
+                                twoFingerSimultaneousStart = 0L
                             }
 
                             if (active.size > maxPointers) {
@@ -1219,16 +1282,19 @@ private fun MultiTouchTrackpadSurface(
                                         val deltaSpan = span - prevTwoFingerSpan
                                         accumPinch += deltaSpan
                                         if (accumPinch > 95f) {
+                                            didTwoFingerScrollOrPinch = true
                                             haptics.gestureConfirm()
                                             TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_IN)
                                             onGestureLabel("2F Pinch Zoom In (⌘+)")
                                             accumPinch = 0f
                                         } else if (accumPinch < -95f) {
+                                            didTwoFingerScrollOrPinch = true
                                             haptics.gestureConfirm()
                                             TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_OUT)
                                             onGestureLabel("2F Pinch Zoom Out (⌘-)")
                                             accumPinch = 0f
                                         } else if (abs(deltaSpan) < 8f && (abs(dx) > 0.2f || abs(dy) > 0.2f)) {
+                                            didTwoFingerScrollOrPinch = true
                                             TrackpadSender.sendScrollFloat(dx * 2.2f, dy * 2.2f)
                                             if (dragHapticAccum >= 48f) {
                                                 dragHapticAccum = 0f
@@ -1370,35 +1436,67 @@ private fun MultiTouchTrackpadSurface(
                                 TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_UP)
                                 haptics.dragRelease()
                                 isThreeFingerDragging = false
-                            } else if (elapsed < 260L && totalDistance < 26f) {
-                                when (maxPointers) {
-                                    1 -> {
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastSingleTapUpTime in 30L..290L) {
-                                            haptics.gestureConfirm()
-                                            TrackpadSender.sendMouseButton(
-                                                TrackpadSender.BUTTON_LEFT,
-                                                TrackpadSender.STATE_DOUBLE_CLICK
-                                            )
-                                            onGestureLabel("Double Click")
-                                            lastSingleTapUpTime = 0L
-                                        } else {
-                                            haptics.click()
-                                            TrackpadSender.sendMouseButton(
-                                                TrackpadSender.BUTTON_LEFT,
-                                                TrackpadSender.STATE_CLICK
-                                            )
-                                            onGestureLabel("Left Click")
-                                            lastSingleTapUpTime = now
-                                        }
-                                    }
-                                    2 -> {
+                            } else if (elapsed < 270L && totalDistance < tapSlopPx) {
+                                val nowUp = System.currentTimeMillis()
+                                if (twoFingerSimultaneousStart != 0L) {
+                                    val heldMs = nowUp - twoFingerSimultaneousStart
+                                    if (heldMs > twoFingerSimultaneousMs) twoFingerSimultaneousMs = heldMs
+                                    twoFingerSimultaneousStart = 0L
+                                }
+
+                                fun fireSingleTapLeftOrDouble() {
+                                    if (nowUp - lastSingleTapUpTime in 30L..290L) {
+                                        haptics.gestureConfirm()
+                                        TrackpadSender.sendMouseButton(
+                                            TrackpadSender.BUTTON_LEFT,
+                                            TrackpadSender.STATE_DOUBLE_CLICK
+                                        )
+                                        onGestureLabel("Double Click")
+                                        lastSingleTapUpTime = 0L
+                                    } else {
                                         haptics.click()
                                         TrackpadSender.sendMouseButton(
-                                            TrackpadSender.BUTTON_RIGHT,
+                                            TrackpadSender.BUTTON_LEFT,
                                             TrackpadSender.STATE_CLICK
                                         )
-                                        onGestureLabel("2F Tap → Right Click")
+                                        onGestureLabel("Left Click")
+                                        lastSingleTapUpTime = nowUp
+                                    }
+                                }
+
+                                when (maxPointers) {
+                                    1 -> fireSingleTapLeftOrDouble()
+                                    2 -> {
+                                        val arrivalGapMs = if (secondFingerDownTime > 0L) {
+                                            secondFingerDownTime - gestureStartTime
+                                        } else {
+                                            Long.MAX_VALUE
+                                        }
+                                        val isDeliberateTwoFingerTap = !didTwoFingerScrollOrPinch &&
+                                            !twoFingerEdgeRejected &&
+                                            totalDistance < twoFingerTapSlopPx &&
+                                            arrivalGapMs <= 95L &&
+                                            twoFingerSimultaneousMs >= 24L &&
+                                            initialTwoFingerSpan in twoFingerMinSpanPx..twoFingerMaxSpanPx &&
+                                            maxTwoFingerSpanChange < twoFingerMaxSpanChangePx
+
+                                        if (isDeliberateTwoFingerTap) {
+                                            haptics.click()
+                                            TrackpadSender.sendMouseButton(
+                                                TrackpadSender.BUTTON_RIGHT,
+                                                TrackpadSender.STATE_CLICK
+                                            )
+                                            onGestureLabel("2F Tap → Right Click")
+                                        } else if (!didTwoFingerScrollOrPinch && (
+                                            twoFingerEdgeRejected ||
+                                                initialTwoFingerSpan < twoFingerMinSpanPx ||
+                                                initialTwoFingerSpan > twoFingerMaxSpanPx ||
+                                                twoFingerSimultaneousMs < 24L
+                                            )
+                                        ) {
+                                            // Accidental thumb-split, 1-frame ghost touch, or palm/edge brush -> treat as Left Click!
+                                            fireSingleTapLeftOrDouble()
+                                        }
                                     }
                                     3 -> if (threeFingerMode != ThreeFingerMode.OFF) {
                                         haptics.click()
@@ -1409,7 +1507,7 @@ private fun MultiTouchTrackpadSurface(
                                         onGestureLabel("3F Tap → Middle Click")
                                     }
                                 }
-                            } else if (totalDistance >= 26f) {
+                            } else if (totalDistance >= tapSlopPx) {
                                 haptics.dragRelease()
                             }
                             maxPointers = 0
@@ -1907,25 +2005,41 @@ private fun CutoutSafeAreaStrip(
             .fillMaxHeight()
             .padding(vertical = 6.dp, horizontal = 2.dp)
     ) {
-        // Top half (above punch-hole): 12h Time (no AM/PM) + Battery & Health
+        // Top half (above punch-hole): Stacked 12h Time (Hour over Minute, bigger font) + Battery & Health
+        val timeParts = clockTime.split(":")
+        val hourText = timeParts.getOrElse(0) { clockTime }.padStart(2, '0')
+        val minuteText = timeParts.getOrElse(1) { "00" }.padStart(2, '0')
+
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(11.dp))
                     .background(Color(0x66080E18))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                    .padding(vertical = 5.dp, horizontal = 2.dp)
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(11.dp))
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
             ) {
                 Text(
-                    text = clockTime,
+                    text = hourText,
                     color = Color.White,
-                    fontSize = 10.sp,
+                    fontSize = 15.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = minuteText,
+                    color = Color.White.copy(alpha = 0.80f),
+                    fontSize = 15.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
