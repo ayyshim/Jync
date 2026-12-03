@@ -214,6 +214,9 @@ class JyncForegroundService : LifecycleService() {
             WireProtocol.ControlOpcode.PING -> {
                 MuxServer.sendJson(WireProtocol.Channel.CONTROL, WireProtocol.ControlOpcode.PONG, json)
             }
+            WireProtocol.ControlOpcode.LAN_CONFIG -> {
+                LanDirectClient.configureFromJson(json)
+            }
             WireProtocol.ControlOpcode.APP_CATALOG_REQ -> {
                 serviceScope.launch {
                     val catalog = appCatalog.buildCatalogJson()

@@ -23,6 +23,9 @@ companion/.idea/
 *.keystore
 *.jks
 
+# Go server binaries
+server/bin/
+
 # Misc
 *.log
 .env

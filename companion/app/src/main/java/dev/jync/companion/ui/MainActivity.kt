@@ -104,6 +104,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.jync.companion.R
 import dev.jync.companion.camera.ContinuityCameraState
 import dev.jync.companion.connection.JyncForegroundService
+import dev.jync.companion.connection.LanDirectClient
 import dev.jync.companion.connection.MuxServer
 import dev.jync.companion.deck.DeckTabScreen
 import dev.jync.companion.input.JyncAccessibilityService
@@ -188,6 +189,8 @@ private fun JyncCompanionApp() {
     val screenConsent by JyncForegroundService.screenConsentGranted.collectAsState()
     val screenStreaming by JyncForegroundService.screenStreaming.collectAsState()
     val cameraState by JyncForegroundService.cameraState.collectAsState()
+    val lanUdpReady by LanDirectClient.udpReady.collectAsState()
+    val lanRttMs by LanDirectClient.lanRttMs.collectAsState()
 
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -246,6 +249,8 @@ private fun JyncCompanionApp() {
                             peerName = peerName,
                             screenConsent = screenConsent,
                             screenStreaming = screenStreaming,
+                            lanUdpReady = lanUdpReady,
+                            lanRttMs = lanRttMs,
                             cameraState = cameraState
                         )
                     }
@@ -265,6 +270,8 @@ private fun JyncCompanionApp() {
                         peerName = peerName,
                         screenConsent = screenConsent,
                         screenStreaming = screenStreaming,
+                        lanUdpReady = lanUdpReady,
+                        lanRttMs = lanRttMs,
                         cameraState = cameraState
                     )
                 }
@@ -285,6 +292,8 @@ private fun TabStageContent(
     peerName: String,
     screenConsent: Boolean,
     screenStreaming: Boolean,
+    lanUdpReady: Boolean,
+    lanRttMs: Long,
     cameraState: ContinuityCameraState
 ) {
     when (selectedTab) {
@@ -292,7 +301,9 @@ private fun TabStageContent(
             isConnected = isConnected,
             peerName = peerName,
             screenConsent = screenConsent,
-            screenStreaming = screenStreaming
+            screenStreaming = screenStreaming,
+            lanUdpReady = lanUdpReady,
+            lanRttMs = lanRttMs
         )
         CompanionTab.DECK -> DeckTabScreen(isConnected = isConnected)
         CompanionTab.CAMERA -> ContinuityCameraStudioView(cameraState = cameraState)
@@ -399,7 +410,9 @@ private fun StatusStageView(
     isConnected: Boolean,
     peerName: String,
     screenConsent: Boolean,
-    screenStreaming: Boolean
+    screenStreaming: Boolean,
+    lanUdpReady: Boolean,
+    lanRttMs: Long
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -503,7 +516,12 @@ private fun StatusStageView(
             )
             Text(
                 text = if (isConnected) {
-                    if (screenStreaming) "Tunnel Active · Mirroring Live" else "Wireless ADB Tunnel Active"
+                    val transport = when {
+                        lanUdpReady && lanRttMs >= 0L -> "Direct LAN UDP · ${lanRttMs} ms"
+                        lanUdpReady -> "Direct LAN Fast-Path"
+                        else -> "ADB Tunnel"
+                    }
+                    if (screenStreaming) "$transport · Mirroring" else transport
                 } else {
                     "Enable Wireless Debugging & pair in Jync on Mac"
                 },

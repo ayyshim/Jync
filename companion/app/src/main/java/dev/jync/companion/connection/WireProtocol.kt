@@ -13,6 +13,9 @@ import java.nio.ByteOrder
 object WireProtocol {
     const val MAGIC_0: Byte = 0x4A // 'J'
     const val MAGIC_1: Byte = 0x59 // 'Y'
+    const val UDP_MAGIC_0: Byte = 0x4A // 'J'
+    const val UDP_MAGIC_1: Byte = 0x55 // 'U'
+    const val UDP_TOKEN_LEN: Int = 8
     const val HEADER_SIZE: Int = 12
     const val MAX_PAYLOAD_BYTES: Int = 16 * 1024 * 1024
     const val ABSTRACT_SOCKET_NAME: String = "jync_mux"
@@ -29,6 +32,7 @@ object WireProtocol {
         const val HELLO: Byte = 0x01
         const val PING: Byte = 0x02
         const val PONG: Byte = 0x03
+        const val LAN_CONFIG: Byte = 0x04
         const val APP_CATALOG_REQ: Byte = 0x10
         const val APP_CATALOG_RES: Byte = 0x11
         const val LAUNCH_APP: Byte = 0x12
@@ -92,6 +96,16 @@ data class WireFrame(
         buf.putInt(sequence)
         buf.put(payload)
         return buf.array()
+    }
+
+    fun encodeUdpPacket(token8: ByteArray): ByteArray {
+        val raw = encode()
+        val out = ByteArray(2 + WireProtocol.UDP_TOKEN_LEN + raw.size)
+        out[0] = WireProtocol.UDP_MAGIC_0
+        out[1] = WireProtocol.UDP_MAGIC_1
+        System.arraycopy(token8, 0, out, 2, WireProtocol.UDP_TOKEN_LEN)
+        System.arraycopy(raw, 0, out, 2 + WireProtocol.UDP_TOKEN_LEN, raw.size)
+        return out
     }
 
     companion object {
