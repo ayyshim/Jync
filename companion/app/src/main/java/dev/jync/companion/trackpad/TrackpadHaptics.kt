@@ -5,21 +5,31 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Off-UI-thread tactile vibration engine for the wireless Mac Trackpad.
+ * Off-UI-thread tactile vibration engine for the wireless Mac Trackpad and Deck.
  * Dispatches all VibratorManager Binder IPC on a dedicated background worker so
  * 120Hz touch delivery is NEVER stalled by haptic calls.
  */
 class TrackpadHaptics(context: Context) {
+    private val appContext: Context = context.applicationContext
+
+    init {
+        ensureLoaded(appContext)
+    }
+
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+        val manager = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
         manager?.defaultVibrator
     } else {
         @Suppress("DEPRECATION")
-        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
     private val hasMotor: Boolean = vibrator?.hasVibrator() == true
@@ -93,12 +103,47 @@ class TrackpadHaptics(context: Context) {
     private val lastDragTickMs = AtomicLong(0L)
 
     companion object {
+        private const val PREFS_NAME = "jync_trackpad_prefs"
+        private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+
         private val worker = Executors.newSingleThreadExecutor { r ->
             Thread(r, "JyncHaptics").apply { isDaemon = true }
+        }
+
+        private val loaded = AtomicBoolean(false)
+        private val enabledFlag = AtomicBoolean(true)
+        private val _isEnabled = MutableStateFlow(true)
+        val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
+
+        private fun ensureLoaded(context: Context) {
+            if (loaded.compareAndSet(false, true)) {
+                val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_HAPTICS_ENABLED, true)
+                enabledFlag.set(saved)
+                _isEnabled.value = saved
+            }
+        }
+
+        fun setEnabled(context: Context, enabled: Boolean) {
+            loaded.set(true)
+            enabledFlag.set(enabled)
+            _isEnabled.value = enabled
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_HAPTICS_ENABLED, enabled)
+                .apply()
+        }
+
+        fun toggle(context: Context): Boolean {
+            val next = !enabledFlag.get()
+            setEnabled(context, next)
+            return next
         }
     }
 
     private fun fire(effect: VibrationEffect?) {
+        if (!enabledFlag.get()) return
         val v = vibrator ?: return
         val eff = effect ?: return
         worker.execute {
@@ -115,7 +160,7 @@ class TrackpadHaptics(context: Context) {
     fun gestureConfirm() = fire(confirmEffect)
 
     fun dragTick(heavy: Boolean = false) {
-        if (!hasMotor) return
+        if (!hasMotor || !enabledFlag.get()) return
         val now = System.currentTimeMillis()
         val cooldown = if (heavy) 50L else 65L
         val prev = lastDragTickMs.get()
