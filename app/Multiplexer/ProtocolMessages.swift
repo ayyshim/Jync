@@ -252,6 +252,9 @@ public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable 
     public let isMinimized: Bool
     public let isFullscreen: Bool
     public let isFrontmost: Bool
+    public let displayIndex: Int?
+    public let displayCount: Int?
+    public let isOnOtherSpace: Bool?
     public let iconPngBase64: String?
 
     public init(
@@ -261,6 +264,9 @@ public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable 
         isMinimized: Bool = false,
         isFullscreen: Bool = false,
         isFrontmost: Bool = false,
+        displayIndex: Int? = nil,
+        displayCount: Int? = nil,
+        isOnOtherSpace: Bool? = nil,
         iconPngBase64: String? = nil
     ) {
         self.bundleId = bundleId
@@ -269,6 +275,9 @@ public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable 
         self.isMinimized = isMinimized
         self.isFullscreen = isFullscreen
         self.isFrontmost = isFrontmost
+        self.displayIndex = displayIndex
+        self.displayCount = displayCount
+        self.isOnOtherSpace = isOnOtherSpace
         self.iconPngBase64 = iconPngBase64
     }
 }
@@ -282,11 +291,13 @@ public struct DeckStateMessage: Codable, Equatable, Sendable {
 }
 
 public enum DeckActionKind: String, Codable, Equatable, Sendable {
+    case smartTap
     case launch
     case focus
     case minimize
     case maximize
     case toggleFullscreen
+    case moveToNextDisplay
     case quit
 }
 

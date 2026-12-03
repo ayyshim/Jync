@@ -999,7 +999,7 @@ private struct DeckStageView: View {
                     .textFieldStyle(PillFieldStyle())
                     .frame(maxWidth: 320)
                 Spacer()
-                Text("Green = Open · Orange = Minimized · Grey = Closed")
+                Text("Cyan = Focused · Green = Open · Orange = Min · Grey = Closed")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.60))
             }
@@ -1045,13 +1045,27 @@ private struct DeckStageView: View {
                                     Text(app.name)
                                         .font(.system(size: 13, weight: .semibold))
                                     if let item, item.isRunning {
-                                        Text(item.isMinimized ? "Minimized" : (item.isFullscreen ? "Fullscreen" : "Opened"))
+                                        let badgeColor: Color = item.isMinimized ? .orange : (item.isFrontmost ? .cyan : .green)
+                                        let stateText: String = item.isMinimized
+                                            ? "Minimized"
+                                            : (item.isFrontmost ? (item.isFullscreen ? "Focused · FS" : "Focused") : (item.isFullscreen ? "Fullscreen" : "Opened"))
+                                        Text(stateText)
                                             .font(.system(size: 10, weight: .semibold))
-                                            .foregroundColor(item.isMinimized ? .orange : .green)
+                                            .foregroundColor(badgeColor)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
-                                            .background((item.isMinimized ? Color.orange : Color.green).opacity(0.18))
+                                            .background(badgeColor.opacity(0.18))
                                             .clipShape(Capsule())
+
+                                        if let dIdx = item.displayIndex, (item.displayCount ?? 1) > 1 {
+                                            Text("D\(dIdx)")
+                                                .font(.system(size: 10, weight: .bold).monospaced())
+                                                .foregroundColor(.white.opacity(0.8))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.white.opacity(0.12))
+                                                .clipShape(Capsule())
+                                        }
                                     }
                                 }
                                 Text(app.bundleId)

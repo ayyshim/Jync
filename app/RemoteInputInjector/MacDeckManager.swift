@@ -24,11 +24,26 @@ private struct DeckStateSignature: Equatable {
     let isMinimized: Bool
     let isFullscreen: Bool
     let isFrontmost: Bool
+    let displayIndex: Int?
+    let displayCount: Int
+    let isOnOtherSpace: Bool
 }
 
-/// Manages the user's pinned Mac apps ("Deck"), tracks their live running/minimized/fullscreen state,
-/// syncs them with Android Companion, and executes reliable Launch, Focus, Minimize, Maximize,
-/// and Toggle Fullscreen actions across Cocoa, Safari, Chrome, and Electron apps.
+private struct WindowPlacementSnapshot {
+    let displayIndex: Int?
+    let isOnOtherSpace: Bool
+    let looksFullscreenByBounds: Bool
+    let hasStandardLayerWindow: Bool
+}
+
+/// Manages the user's pinned Mac apps ("Deck") with full multi-monitor & macOS Space awareness.
+///
+/// Smart Tap Rules (evaluated authoritatively on macOS at the moment the tap arrives):
+/// - Closed -> Launch app
+/// - Minimized/Hidden -> Restore & focus on its current display/Space
+/// - Running & Unfocused (same Space, another Space, fullscreen Space, or another monitor) ->
+///   Switch to its Space & focus it WITHOUT altering its fullscreen/windowed state or moving monitors
+/// - Running & Already Focused -> Toggle Fullscreen
 @MainActor
 public final class MacDeckManager: ObservableObject {
     private static let defaultsKey = "dev.jync.deck.allowedBundleIDs"
@@ -41,6 +56,8 @@ public final class MacDeckManager: ObservableObject {
     private let multiplexer: ChannelMultiplexer
     private var iconCache: [String: String] = [:]
     private var priorFrames: [String: CGRect] = [:]
+    private var lastKnownFullscreen: [String: Bool] = [:]
+    private var lastKnownDisplayIndex: [String: Int] = [:]
     private var lastSignature: [DeckStateSignature] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var activeObserver: NSObjectProtocol?
@@ -138,13 +155,21 @@ public final class MacDeckManager: ObservableObject {
     public func perform(action: DeckActionKind, bundleId: String) {
         accessibilityGranted = AXIsProcessTrusted()
         let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleId })
+        let frontmostBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
         Task { @MainActor [weak self] in
             guard let self else { return }
 
             switch action {
+            case .smartTap:
+                await self.performSmartTap(
+                    bundleId: bundleId,
+                    running: running,
+                    frontmostBundleId: frontmostBundleId
+                )
+
             case .launch, .focus:
-                await self.openOrRestore(bundleId: bundleId, running: running)
+                await self.openOrFocusPreservingSpace(bundleId: bundleId, running: running)
 
             case .minimize:
                 if let running {
@@ -153,47 +178,94 @@ public final class MacDeckManager: ObservableObject {
 
             case .maximize:
                 if let running {
-                    await self.openOrRestore(bundleId: bundleId, running: running)
-                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    await self.openOrFocusPreservingSpace(bundleId: bundleId, running: running)
+                    try? await Task.sleep(nanoseconds: 160_000_000)
                     await self.maximizeApplication(running, bundleId: bundleId)
                 } else {
-                    await self.openOrRestore(bundleId: bundleId, running: nil)
+                    await self.openOrFocusPreservingSpace(bundleId: bundleId, running: nil)
                 }
 
             case .toggleFullscreen:
                 if let running {
-                    if self.isApplicationMinimized(running) {
-                        await self.openOrRestore(bundleId: bundleId, running: running)
+                    let placement = self.windowPlacementByPID()[running.processIdentifier]
+                    if self.isApplicationMinimized(running, placement: placement) {
+                        // Restore first, then enter fullscreen if user explicitly swiped up / chose Fullscreen.
+                        await self.openOrFocusPreservingSpace(bundleId: bundleId, running: running)
+                        try? await Task.sleep(nanoseconds: 240_000_000)
+                        self.toggleFullscreenFrontWindow(pid: running.processIdentifier, bundleId: bundleId)
                     } else {
-                        await self.activateApplication(bundleId: bundleId, running: running)
-                        try? await Task.sleep(nanoseconds: 130_000_000)
-                        self.toggleFullscreenFrontWindow(pid: running.processIdentifier)
+                        let alreadyFrontmost = (frontmostBundleId == bundleId)
+                        if !alreadyFrontmost {
+                            await self.focusApplicationPreservingFullscreen(bundleId: bundleId, running: running)
+                            // Wait long enough for any Space swoosh animation to land before toggling fullscreen.
+                            try? await Task.sleep(nanoseconds: placement?.isOnOtherSpace == true ? 480_000_000 : 140_000_000)
+                        }
+                        self.toggleFullscreenFrontWindow(pid: running.processIdentifier, bundleId: bundleId)
                     }
                 } else {
-                    await self.openOrRestore(bundleId: bundleId, running: nil)
+                    await self.openOrFocusPreservingSpace(bundleId: bundleId, running: nil)
+                }
+
+            case .moveToNextDisplay:
+                if let running {
+                    await self.moveApplicationToNextDisplay(running, bundleId: bundleId)
                 }
 
             case .quit:
                 running?.terminate()
+                self.lastKnownFullscreen.removeValue(forKey: bundleId)
+                self.lastKnownDisplayIndex.removeValue(forKey: bundleId)
             }
 
-            // Refresh quickly and again after macOS fullscreen/genie animation completes.
-            try? await Task.sleep(nanoseconds: 280_000_000)
+            // Refresh quickly and again after macOS Space/fullscreen animation completes.
+            try? await Task.sleep(nanoseconds: 300_000_000)
             self.rebuildDeckItems(broadcast: true, forceBroadcast: true)
-            try? await Task.sleep(nanoseconds: 650_000_000)
+            try? await Task.sleep(nanoseconds: 700_000_000)
             self.rebuildDeckItems(broadcast: true, forceBroadcast: false)
         }
     }
 
-    // MARK: - Reliable Activation & Window Actions
+    // MARK: - Smart Tap Logic (Authoritative on macOS)
 
-    private func openOrRestore(bundleId: String, running: NSRunningApplication?) async {
+    private func performSmartTap(
+        bundleId: String,
+        running: NSRunningApplication?,
+        frontmostBundleId: String?
+    ) async {
+        // 1. Not running -> launch
+        guard let running else {
+            await openOrFocusPreservingSpace(bundleId: bundleId, running: nil)
+            return
+        }
+
+        let placement = windowPlacementByPID()[running.processIdentifier]
+        let minimized = isApplicationMinimized(running, placement: placement)
+
+        // 2. Minimized or hidden -> restore & focus on its current display/Space
+        if minimized {
+            await openOrFocusPreservingSpace(bundleId: bundleId, running: running)
+            return
+        }
+
+        // 3. Running & NOT currently focused -> switch to its Space/Monitor & focus ONLY
+        //    (strictly preserves fullscreen or windowed state!)
+        if frontmostBundleId != bundleId {
+            await focusApplicationPreservingFullscreen(bundleId: bundleId, running: running)
+            return
+        }
+
+        // 4. Already focused & visible -> toggle Fullscreen!
+        toggleFullscreenFrontWindow(pid: running.processIdentifier, bundleId: bundleId)
+    }
+
+    // MARK: - Space- & Monitor-Preserving Activation & Window Actions
+
+    private func openOrFocusPreservingSpace(bundleId: String, running: NSRunningApplication?) async {
         if let running {
             unminimizeWindows(pid: running.processIdentifier)
             running.unhide()
-            await activateApplication(bundleId: bundleId, running: running)
-            // Raise main/standard window explicitly after activation.
-            if let win = primaryStandardWindow(for: running.processIdentifier) {
+            await focusApplicationPreservingFullscreen(bundleId: bundleId, running: running)
+            if let win = primaryStandardWindow(for: running.processIdentifier), !isWindowFullscreen(win) {
                 _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
                 _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
             }
@@ -207,7 +279,9 @@ public final class MacDeckManager: ObservableObject {
         _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
     }
 
-    private func activateApplication(bundleId: String, running: NSRunningApplication) async {
+    /// Brings an already-running app to the front and lets macOS swoosh to its existing Space
+    /// (including a Fullscreen Space on any connected monitor) WITHOUT modifying its fullscreen state.
+    private func focusApplicationPreservingFullscreen(bundleId: String, running: NSRunningApplication) async {
         running.unhide()
         if #available(macOS 14.0, *) {
             NSApp.yieldActivation(to: running)
@@ -215,8 +289,9 @@ public final class MacDeckManager: ObservableObject {
         } else {
             running.activate(options: [.activateIgnoringOtherApps])
         }
-        // `NSWorkspace.openApplication` reliably brings already-running apps to front on macOS 14+
-        // and reopens a window if the app was running with zero open windows.
+
+        // `NSWorkspace.openApplication` triggers macOS's Dock-equivalent Space switch across monitors
+        // and reopens a window only if the app has zero open windows — without exiting fullscreen.
         if let url = running.bundleURL ?? appURL(for: bundleId) {
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true
@@ -227,12 +302,16 @@ public final class MacDeckManager: ObservableObject {
 
     private func minimizeApplication(_ running: NSRunningApplication) async {
         let pid = running.processIdentifier
+        let placement = windowPlacementByPID()[pid]
+        let isFS = isApplicationFullscreen(pid: pid, bundleId: running.bundleIdentifier ?? "", placement: placement)
+
+        if isFS {
+            // macOS forbids minimizing a native fullscreen Space window directly; hide cleanly instead.
+            running.hide()
+            return
+        }
+
         if let win = visibleStandardWindow(for: pid) {
-            if isWindowFullscreen(win) {
-                // Fullscreen windows cannot be directly minimized; hide the app cleanly.
-                running.hide()
-                return
-            }
             if AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
                 return
             }
@@ -240,7 +319,6 @@ public final class MacDeckManager: ObservableObject {
                 return
             }
         }
-        // Always guarantee visual minimize/hide even if Accessibility is not granted or app blocks AXMinimized.
         running.hide()
     }
 
@@ -250,7 +328,8 @@ public final class MacDeckManager: ObservableObject {
 
         if isWindowFullscreen(win) {
             _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            lastKnownFullscreen[bundleId] = false
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
 
         let targetScreen = screenContaining(window: win) ?? NSScreen.main ?? NSScreen.screens.first
@@ -282,19 +361,148 @@ public final class MacDeckManager: ObservableObject {
         _ = pressWindowButton(win, attribute: kAXZoomButtonAttribute as CFString)
     }
 
-    private func toggleFullscreenFrontWindow(pid: pid_t) {
+    private func moveApplicationToNextDisplay(_ running: NSRunningApplication, bundleId: String) async {
+        let screens = orderedScreens()
+        guard screens.count > 1,
+              let primaryHeight = NSScreen.screens.first?.frame.height else {
+            return
+        }
+
+        await openOrFocusPreservingSpace(bundleId: bundleId, running: running)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        let pid = running.processIdentifier
+        guard let win = primaryStandardWindow(for: pid) else { return }
+
+        let wasFullscreen = isWindowFullscreen(win)
+        if wasFullscreen {
+            _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
+            lastKnownFullscreen[bundleId] = false
+            try? await Task.sleep(nanoseconds: 650_000_000)
+        }
+
+        let currentScreen = screenContaining(window: win) ?? NSScreen.main ?? screens[0]
+        let currentIdx = screens.firstIndex(where: { $0 == currentScreen }) ?? 0
+        let nextScreen = screens[(currentIdx + 1) % screens.count]
+
+        let visible = nextScreen.visibleFrame
+        let currentSize = windowFrame(win)?.size ?? CGSize(width: min(1100, visible.width * 0.85), height: min(760, visible.height * 0.85))
+        let newWidth = min(currentSize.width, visible.width)
+        let newHeight = min(currentSize.height, visible.height)
+        let newOrigin = CGPoint(
+            x: visible.minX + (visible.width - newWidth) * 0.5,
+            y: primaryHeight - (visible.minY + (visible.height + newHeight) * 0.5)
+        )
+
+        _ = setWindowFrame(win, origin: newOrigin, size: CGSize(width: newWidth, height: newHeight))
+        lastKnownDisplayIndex[bundleId] = ((currentIdx + 1) % screens.count) + 1
+
+        if wasFullscreen {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanTrue)
+            lastKnownFullscreen[bundleId] = true
+        }
+    }
+
+    private func toggleFullscreenFrontWindow(pid: pid_t, bundleId: String) {
         if let win = visibleStandardWindow(for: pid) ?? primaryStandardWindow(for: pid) {
             let currentlyFS = isWindowFullscreen(win)
             let target: CFBoolean = currentlyFS ? kCFBooleanFalse : kCFBooleanTrue
             if AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, target) == .success {
+                lastKnownFullscreen[bundleId] = !currentlyFS
                 return
             }
             if pressWindowButton(win, attribute: "AXFullScreenButton" as CFString) {
+                lastKnownFullscreen[bundleId] = !currentlyFS
                 return
             }
         }
         // Universal macOS fallback (Ctrl + Cmd + F) for Chrome/Electron/apps where AXFullScreen is read-only.
         postKeyCombo(keyCode: 3, flags: [.maskControl, .maskCommand])
+    }
+
+    // MARK: - Cross-Space & Multi-Monitor Introspection (`CGWindowList` + `AXUIElement`)
+
+    /// Deterministic left-to-right ordering of connected displays (1-based index shown as D1, D2, ...).
+    private func orderedScreens() -> [NSScreen] {
+        NSScreen.screens.sorted { a, b in
+            if abs(a.frame.minX - b.frame.minX) > 20 {
+                return a.frame.minX < b.frame.minX
+            }
+            return a.frame.minY < b.frame.minY
+        }
+    }
+
+    /// Scans all layer-0 application windows across ALL macOS Spaces and ALL monitors.
+    private func windowPlacementByPID() -> [pid_t: WindowPlacementSnapshot] {
+        let screens = orderedScreens()
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return [:] }
+        guard let rawList = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return [:]
+        }
+
+        // Track best window snapshot per PID (preferring onscreen or largest standard window).
+        var result: [pid_t: (score: CGFloat, snapshot: WindowPlacementSnapshot)] = [:]
+
+        for info in rawList {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pidInt = info[kCGWindowOwnerPID as String] as? Int32,
+                  let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+
+            // Skip tiny utility/helper/cursor windows.
+            guard cgRect.width >= 120, cgRect.height >= 120 else { continue }
+
+            let isOnscreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            let cocoaCenter = CGPoint(x: cgRect.midX, y: primaryHeight - cgRect.midY)
+
+            var matchedDisplayIndex: Int?
+            var matchedScreen: NSScreen?
+            for (idx, screen) in screens.enumerated() {
+                if screen.frame.contains(cocoaCenter) {
+                    matchedDisplayIndex = idx + 1
+                    matchedScreen = screen
+                    break
+                }
+            }
+            if matchedDisplayIndex == nil, let nearest = screens.enumerated().min(by: {
+                hypot($0.element.frame.midX - cocoaCenter.x, $0.element.frame.midY - cocoaCenter.y) <
+                hypot($1.element.frame.midX - cocoaCenter.x, $1.element.frame.midY - cocoaCenter.y)
+            }) {
+                matchedDisplayIndex = nearest.offset + 1
+                matchedScreen = nearest.element
+            }
+
+            // Native macOS Fullscreen windows span the full screen frame (including menu bar height).
+            let looksFS: Bool = {
+                guard let screen = matchedScreen else { return false }
+                let widthMatch = abs(cgRect.width - screen.frame.width) <= 4
+                let heightMatch = abs(cgRect.height - screen.frame.height) <= 4
+                return widthMatch && heightMatch
+            }()
+
+            let area = cgRect.width * cgRect.height
+            let score = area + (isOnscreen ? 10_000_000 : 0) + (looksFS ? 5_000_000 : 0)
+
+            let snap = WindowPlacementSnapshot(
+                displayIndex: matchedDisplayIndex,
+                isOnOtherSpace: !isOnscreen,
+                looksFullscreenByBounds: looksFS,
+                hasStandardLayerWindow: true
+            )
+
+            if let existing = result[pidInt] {
+                if score > existing.score {
+                    result[pidInt] = (score, snap)
+                }
+            } else {
+                result[pidInt] = (score, snap)
+            }
+        }
+
+        return result.mapValues(\.snapshot)
     }
 
     // MARK: - Internal State & Live Sync
@@ -335,6 +543,8 @@ public final class MacDeckManager: ObservableObject {
             }
         }
         let frontmostID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let placements = windowPlacementByPID()
+        let displayCount = max(1, NSScreen.screens.count)
 
         var items: [DeckAppItem] = []
         var signatures: [DeckStateSignature] = []
@@ -346,9 +556,26 @@ public final class MacDeckManager: ObservableObject {
             let icon = cachedPngIcon(bundleId: bundleId, appURL: url)
             let runningApp = runningByBundle[bundleId]
             let isRunning = (runningApp != nil)
-            let isMinimized = runningApp.map { isApplicationMinimized($0) } ?? false
-            let isFullscreen = runningApp.map { isApplicationFullscreen(pid: $0.processIdentifier) } ?? false
+
+            let placement = runningApp.flatMap { placements[$0.processIdentifier] }
+            let isMinimized = runningApp.map { isApplicationMinimized($0, placement: placement) } ?? false
+            let isFullscreen = runningApp.map {
+                isApplicationFullscreen(pid: $0.processIdentifier, bundleId: bundleId, placement: placement)
+            } ?? false
             let isFrontmost = (frontmostID == bundleId) && !isMinimized
+
+            var displayIndex: Int? = nil
+            if isRunning {
+                displayIndex = placement?.displayIndex ?? lastKnownDisplayIndex[bundleId]
+                if let displayIndex {
+                    lastKnownDisplayIndex[bundleId] = displayIndex
+                }
+            } else {
+                lastKnownFullscreen.removeValue(forKey: bundleId)
+                lastKnownDisplayIndex.removeValue(forKey: bundleId)
+            }
+
+            let isOnOtherSpace = isRunning && !isMinimized && !isFrontmost && (placement?.isOnOtherSpace ?? false)
 
             signatures.append(
                 DeckStateSignature(
@@ -356,7 +583,10 @@ public final class MacDeckManager: ObservableObject {
                     isRunning: isRunning,
                     isMinimized: isMinimized,
                     isFullscreen: isFullscreen,
-                    isFrontmost: isFrontmost
+                    isFrontmost: isFrontmost,
+                    displayIndex: displayIndex,
+                    displayCount: displayCount,
+                    isOnOtherSpace: isOnOtherSpace
                 )
             )
             items.append(
@@ -367,6 +597,9 @@ public final class MacDeckManager: ObservableObject {
                     isMinimized: isMinimized,
                     isFullscreen: isFullscreen,
                     isFrontmost: isFrontmost,
+                    displayIndex: displayIndex,
+                    displayCount: displayCount,
+                    isOnOtherSpace: isOnOtherSpace,
                     iconPngBase64: icon
                 )
             )
@@ -394,7 +627,8 @@ public final class MacDeckManager: ObservableObject {
             NSWorkspace.didTerminateApplicationNotification,
             NSWorkspace.didActivateApplicationNotification,
             NSWorkspace.didHideApplicationNotification,
-            NSWorkspace.didUnhideApplicationNotification
+            NSWorkspace.didUnhideApplicationNotification,
+            NSWorkspace.activeSpaceDidChangeNotification
         ]
         for name in names {
             let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -418,7 +652,7 @@ public final class MacDeckManager: ObservableObject {
 
     private func startStateWatcher() {
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.allowedBundleIDs.isEmpty else { return }
                 let trusted = AXIsProcessTrusted()
@@ -512,15 +746,38 @@ public final class MacDeckManager: ObservableObject {
         return ok && (fsRef as? Bool == true)
     }
 
-    private func isApplicationMinimized(_ app: NSRunningApplication) -> Bool {
+    private func isApplicationMinimized(_ app: NSRunningApplication, placement: WindowPlacementSnapshot?) -> Bool {
         if app.isHidden { return true }
         let windows = standardWindows(for: app.processIdentifier)
-        guard !windows.isEmpty else { return false }
-        return windows.allSatisfy { isWindowMinimized($0) }
+        if !windows.isEmpty {
+            let allAXMin = windows.allSatisfy { isWindowMinimized($0) }
+            if allAXMin {
+                // If an off-Space fullscreen window exists in CGWindowList, the app is NOT minimized.
+                if placement?.looksFullscreenByBounds == true {
+                    return false
+                }
+                return true
+            }
+            return false
+        }
+        // No AX windows on the active Space: if CGWindowList shows a standard window on another Space, it's open!
+        return false
     }
 
-    private func isApplicationFullscreen(pid: pid_t) -> Bool {
-        standardWindows(for: pid).contains(where: { isWindowFullscreen($0) })
+    private func isApplicationFullscreen(pid: pid_t, bundleId: String, placement: WindowPlacementSnapshot?) -> Bool {
+        let axWins = standardWindows(for: pid)
+        if !axWins.isEmpty {
+            let axFS = axWins.contains(where: { isWindowFullscreen($0) })
+            lastKnownFullscreen[bundleId] = axFS
+            return axFS
+        }
+        // App lives on another Space (off-Space windows are hidden from AXUIElement):
+        // infer reliably from full-display CGWindowBounds + last known AX fullscreen state.
+        if let placement, placement.looksFullscreenByBounds {
+            lastKnownFullscreen[bundleId] = true
+            return true
+        }
+        return lastKnownFullscreen[bundleId] ?? false
     }
 
     private func unminimizeWindows(pid: pid_t) {

@@ -126,6 +126,9 @@ final class JyncProtocolTests: XCTestCase {
             isMinimized: false,
             isFullscreen: true,
             isFrontmost: true,
+            displayIndex: 2,
+            displayCount: 2,
+            isOnOtherSpace: false,
             iconPngBase64: nil
         )
         let state = DeckStateMessage(apps: [item])
@@ -134,11 +137,14 @@ final class JyncProtocolTests: XCTestCase {
         XCTAssertEqual(decodedState.apps.count, 1)
         XCTAssertEqual(decodedState.apps[0].bundleId, "com.apple.Safari")
         XCTAssertTrue(decodedState.apps[0].isFullscreen)
+        XCTAssertEqual(decodedState.apps[0].displayIndex, 2)
+        XCTAssertEqual(decodedState.apps[0].displayCount, 2)
 
-        let action = DeckActionRequest(bundleId: "com.apple.Safari", action: .toggleFullscreen)
+        let action = DeckActionRequest(bundleId: "com.apple.Safari", action: .smartTap)
         let encodedAction = try JSONEncoder().encode(action)
         let decodedAction = try JSONDecoder().decode(DeckActionRequest.self, from: encodedAction)
-        XCTAssertEqual(decodedAction.action, .toggleFullscreen)
+        XCTAssertEqual(decodedAction.action, .smartTap)
+        XCTAssertEqual(DeckActionKind.moveToNextDisplay.rawValue, "moveToNextDisplay")
         XCTAssertEqual(ControlOpcode.deckState.rawValue, 0x40)
         XCTAssertEqual(ControlOpcode.deckAction.rawValue, 0x41)
 
