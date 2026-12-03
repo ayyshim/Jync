@@ -52,6 +52,94 @@ public struct WindowMenuEntry: Sendable, Equatable {
     }
 }
 
+public struct ParsedWindowMenuItem: Sendable, Equatable {
+    public let title: String
+    public let isMinimized: Bool
+    public let isActive: Bool
+
+    public init(title: String, isMinimized: Bool = false, isActive: Bool = false) {
+        self.title = title
+        self.isMinimized = isMinimized
+        self.isActive = isActive
+    }
+}
+
+private final class ActiveAppAXObserver {
+    private var observer: AXObserver?
+    private var observedPid: pid_t = 0
+    private var observedElement: AXUIElement?
+    private let onEvent: () -> Void
+    private var debounceWorkItem: DispatchWorkItem?
+
+    init(onEvent: @escaping () -> Void) {
+        self.onEvent = onEvent
+    }
+
+    deinit {
+        detach()
+    }
+
+    func observe(pid: pid_t) {
+        guard pid > 0 else {
+            detach()
+            return
+        }
+        guard pid != observedPid else { return }
+        detach()
+        guard AXIsProcessTrusted() else { return }
+
+        var obs: AXObserver?
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            let box = Unmanaged<ActiveAppAXObserver>.fromOpaque(refcon).takeUnretainedValue()
+            box.scheduleNotify()
+        }
+
+        guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { return }
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.35)
+
+        let notifications: [CFString] = [
+            kAXFocusedWindowChangedNotification as CFString,
+            kAXMainWindowChangedNotification as CFString,
+            kAXWindowMiniaturizedNotification as CFString,
+            kAXWindowDeminiaturizedNotification as CFString,
+            kAXWindowCreatedNotification as CFString,
+            kAXUIElementDestroyedNotification as CFString,
+            kAXTitleChangedNotification as CFString
+        ]
+        for notif in notifications {
+            _ = AXObserverAddNotification(obs, appEl, notif, refcon)
+        }
+
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
+        self.observer = obs
+        self.observedPid = pid
+        self.observedElement = appEl
+    }
+
+    func detach() {
+        debounceWorkItem?.cancel()
+        debounceWorkItem = nil
+        if let obs = observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
+        }
+        observer = nil
+        observedElement = nil
+        observedPid = 0
+    }
+
+    private func scheduleNotify() {
+        debounceWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.onEvent()
+        }
+        debounceWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: item)
+    }
+}
+
 private struct CGWindowEntry: Sendable {
     let windowId: UInt32
     let pid: pid_t
@@ -60,6 +148,7 @@ private struct CGWindowEntry: Sendable {
     let displayIndex: Int?
     let isOnscreen: Bool
     let looksFullscreen: Bool
+    let zOrder: Int
 }
 
 private struct DeckStateSignature: Equatable {
@@ -98,14 +187,26 @@ public final class MacDeckManager: ObservableObject {
     private var lastSignature: [DeckStateSignature] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var activeObserver: NSObjectProtocol?
+    private var axObserver: ActiveAppAXObserver?
     private var pollTimer: Timer?
     private var isProbingInBackground = false
+    private var pendingReprobe = false
+    private var pendingReprobeForce = false
     private let probeQueue = DispatchQueue(label: "dev.jync.deck-probe", qos: .utility)
+    private let actionQueue = DispatchQueue(label: "dev.jync.deck-action", qos: .userInteractive)
 
     public init(multiplexer: ChannelMultiplexer) {
         self.multiplexer = multiplexer
         scanInstalledApps()
         loadAllowedApps()
+        self.axObserver = ActiveAppAXObserver { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.rebuildDeckItems(broadcast: true, forceBroadcast: false)
+            }
+        }
+        if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            axObserver?.observe(pid: frontPid)
+        }
         rebuildDeckItems(broadcast: false, forceBroadcast: false)
         observeWorkspaceEvents()
         startStateWatcher()
@@ -113,6 +214,7 @@ public final class MacDeckManager: ObservableObject {
 
     deinit {
         pollTimer?.invalidate()
+        axObserver?.detach()
         let nc = NSWorkspace.shared.notificationCenter
         for obs in workspaceObservers {
             nc.removeObserver(obs)
@@ -198,6 +300,14 @@ public final class MacDeckManager: ObservableObject {
         )
     }
 
+    private func runOnActionQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { cont in
+            actionQueue.async {
+                cont.resume(returning: work())
+            }
+        }
+    }
+
     public func perform(
         action: DeckActionKind,
         bundleId: String,
@@ -206,20 +316,24 @@ public final class MacDeckManager: ObservableObject {
         windowTitle: String? = nil
     ) {
         accessibilityGranted = AXIsProcessTrusted()
-        let matchingApps = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == bundleId }
+        let matchingApps = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == bundleId && $0.activationPolicy != .prohibited
+        }
         let targetApp = pid.flatMap { targetPid in matchingApps.first(where: { $0.processIdentifier == targetPid }) }
+            ?? matchingApps.first(where: { $0.activationPolicy == .regular })
             ?? matchingApps.first
-        let frontmostApp = NSWorkspace.shared.frontmostApplication
+        let workspaceFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let liveFrontmostPid = await self.runOnActionQueue { Self.probeSystemFocusedPID() } ?? workspaceFrontmostPid
 
             switch action {
             case .smartTap:
                 await self.performSmartTap(
                     bundleId: bundleId,
                     running: targetApp,
-                    frontmostApp: frontmostApp,
+                    frontmostPid: liveFrontmostPid,
                     windowId: windowId,
                     windowTitle: windowTitle
                 )
@@ -249,7 +363,7 @@ public final class MacDeckManager: ObservableObject {
                         windowId: windowId,
                         windowTitle: windowTitle
                     )
-                    try? await Task.sleep(nanoseconds: 160_000_000)
+                    try? await Task.sleep(nanoseconds: 140_000_000)
                     await self.maximizeTarget(
                         running: targetApp,
                         bundleId: bundleId,
@@ -262,20 +376,24 @@ public final class MacDeckManager: ObservableObject {
 
             case .toggleFullscreen:
                 if let targetApp {
-                    let isTargetFocused = (frontmostApp?.processIdentifier == targetApp.processIdentifier)
-                        && self.isSpecificWindowFocused(pid: targetApp.processIdentifier, windowId: windowId)
+                    let targetPid = targetApp.processIdentifier
+                    let (isTargetFocused, wasOffSpace): (Bool, Bool) = await self.runOnActionQueue {
+                        let axWin = Self.findAXWindowSync(pid: targetPid, windowId: windowId, title: windowTitle)
+                        let focused = (liveFrontmostPid == targetPid)
+                            && Self.isSpecificWindowFocusedSync(pid: targetPid, windowId: windowId)
+                        return (focused, axWin == nil)
+                    }
                     if !isTargetFocused {
-                        let wasOffSpace = self.findAXWindow(pid: targetApp.processIdentifier, windowId: windowId, title: windowTitle) == nil
                         await self.openOrFocusWindow(
                             bundleId: bundleId,
                             running: targetApp,
                             windowId: windowId,
                             windowTitle: windowTitle
                         )
-                        try? await Task.sleep(nanoseconds: wasOffSpace ? 480_000_000 : 150_000_000)
+                        try? await Task.sleep(nanoseconds: wasOffSpace ? 420_000_000 : 120_000_000)
                     }
-                    self.toggleFullscreenTarget(
-                        pid: targetApp.processIdentifier,
+                    await self.toggleFullscreenTarget(
+                        pid: targetPid,
                         bundleId: bundleId,
                         windowId: windowId,
                         windowTitle: windowTitle
@@ -338,9 +456,14 @@ public final class MacDeckManager: ObservableObject {
                 self.lastKnownDisplayIndex.removeValue(forKey: bundleId)
             }
 
-            try? await Task.sleep(nanoseconds: 280_000_000)
+            if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+                self.axObserver?.observe(pid: frontPid)
+            }
+            try? await Task.sleep(nanoseconds: 80_000_000)
             self.rebuildDeckItems(broadcast: true, forceBroadcast: true)
-            try? await Task.sleep(nanoseconds: 680_000_000)
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            self.rebuildDeckItems(broadcast: true, forceBroadcast: false)
+            try? await Task.sleep(nanoseconds: 520_000_000)
             self.rebuildDeckItems(broadcast: true, forceBroadcast: false)
         }
     }
@@ -350,7 +473,7 @@ public final class MacDeckManager: ObservableObject {
     private func performSmartTap(
         bundleId: String,
         running: NSRunningApplication?,
-        frontmostApp: NSRunningApplication?,
+        frontmostPid: pid_t?,
         windowId: UInt32?,
         windowTitle: String?
     ) async {
@@ -360,29 +483,67 @@ public final class MacDeckManager: ObservableObject {
         }
 
         let targetPid = running.processIdentifier
-        let targetWin = findAXWindow(pid: targetPid, windowId: windowId, title: windowTitle)
+        let hidden = running.isHidden
+        let (isTargetMin, isSpecificFocused): (Bool, Bool) = await runOnActionQueue {
+            let win = Self.findAXWindowSync(pid: targetPid, windowId: windowId, title: windowTitle)
+            let minimized = hidden || (win.map { Self.probeIsWindowMinimized($0) } == true)
+            let focused = (frontmostPid == targetPid) && Self.isSpecificWindowFocusedSync(pid: targetPid, windowId: windowId)
+            return (minimized, focused)
+        }
 
         // 1. Minimized or hidden -> restore & focus ONLY that window on its display/Space
-        if running.isHidden || (targetWin.map { Self.probeIsWindowMinimized($0) } == true) {
+        if isTargetMin {
             await openOrFocusWindow(bundleId: bundleId, running: running, windowId: windowId, windowTitle: windowTitle)
             return
         }
 
         // 2. App or specific window is NOT currently focused -> focus & switch to its Space
         //    WITHOUT altering its fullscreen/windowed state or moving monitors!
-        let appIsFrontmost = (frontmostApp?.processIdentifier == targetPid)
-        let windowIsFocused = appIsFrontmost && isSpecificWindowFocused(pid: targetPid, windowId: windowId)
-
-        if !windowIsFocused {
+        if !isSpecificFocused {
             await openOrFocusWindow(bundleId: bundleId, running: running, windowId: windowId, windowTitle: windowTitle)
             return
         }
 
         // 3. Target window is ALREADY focused -> toggle Fullscreen on THAT exact window!
-        toggleFullscreenTarget(pid: targetPid, bundleId: bundleId, windowId: windowId, windowTitle: windowTitle)
+        await toggleFullscreenTarget(pid: targetPid, bundleId: bundleId, windowId: windowId, windowTitle: windowTitle)
     }
 
     // MARK: - Space- & Window-Targeted Actions
+
+    /// Reliably activates `running` from a background helper process on macOS 13–26+.
+    /// Sets AXFrontmost + activateIgnoringOtherApps, and optionally falls back to
+    /// LaunchServices `openApplication(activates: true)` if Cooperative Activation blocks it.
+    private func forceActivateApp(
+        running: NSRunningApplication,
+        bundleId: String,
+        allowLaunchServicesFallback: Bool
+    ) async {
+        let pid = running.processIdentifier
+        running.unhide()
+        await runOnActionQueue {
+            let appEl = Self.makeAXApp(pid)
+            _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        }
+        running.activate(options: [.activateIgnoringOtherApps])
+
+        if allowLaunchServicesFallback {
+            try? await Task.sleep(nanoseconds: 55_000_000)
+            let currentFocused = await runOnActionQueue { Self.probeSystemFocusedPID() }
+                ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if currentFocused != pid, let url = running.bundleURL ?? appURL(for: bundleId) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
+                cfg.hides = false
+                cfg.createsNewApplicationInstance = false
+                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+                await runOnActionQueue {
+                    let appEl = Self.makeAXApp(pid)
+                    _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                }
+            }
+        }
+        axObserver?.observe(pid: pid)
+    }
 
     private func openOrFocusWindow(
         bundleId: String,
@@ -395,85 +556,154 @@ public final class MacDeckManager: ObservableObject {
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true
             cfg.hides = false
+            cfg.createsNewApplicationInstance = false
             _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
             return
         }
 
         let pid = running.processIdentifier
-        let axWin = findAXWindow(pid: pid, windowId: windowId, title: windowTitle)
-
-        // Unminimize specifically targeted window (or all minimized windows if app-level focus)
-        if let axWin {
-            if Self.probeIsWindowMinimized(axWin) {
-                _ = AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-            }
-        } else if windowId == nil {
-            for w in Self.probeStandardWindows(for: pid) where Self.probeIsWindowMinimized(w) {
-                _ = AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-            }
-        }
-
-        running.unhide()
-        if #available(macOS 14.0, *) {
-            NSApp.yieldActivation(to: running)
-            running.activate(options: [])
-        } else {
-            running.activate(options: [.activateIgnoringOtherApps])
-        }
-
-        if let axWin {
-            _ = AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)
-            _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
-            return
-        }
-
-        // Off-Space specific window (not currently visible to AX on active Space):
-        // Press its exact title in the app's "Window" menu so macOS swooshes straight to that Space!
         let lookupTitle = windowTitle ?? windowId.flatMap { cachedWindowTitles[$0] }
-        if let lookupTitle, !lookupTitle.isEmpty {
-            if selectWindowViaMenuBar(pid: pid, title: lookupTitle) {
-                return
+
+        // Probe & unminimize on actionQueue so @MainActor never blocks on slow AX IPC.
+        let (hasAXWindow, wasMinimized, hasAnyAXWindow): (Bool, Bool, Bool) = await runOnActionQueue {
+            let axWin = Self.findAXWindowSync(pid: pid, windowId: windowId, title: lookupTitle)
+            var unminimized = false
+            if let axWin {
+                if Self.probeIsWindowMinimized(axWin) {
+                    _ = AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                    unminimized = true
+                }
+                return (true, unminimized, true)
             }
+            let allAX = Self.probeStandardWindows(for: pid)
+            if windowId == nil {
+                for w in allAX where Self.probeIsWindowMinimized(w) {
+                    _ = AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                    unminimized = true
+                }
+            }
+            return (false, unminimized, !allAX.isEmpty)
         }
 
-        // Fallback if app has zero open windows: invoke openApplication to open a fresh window
-        let allAX = Self.probeStandardWindows(for: pid)
-        if allAX.isEmpty, let url = running.bundleURL ?? appURL(for: bundleId) {
-            let cfg = NSWorkspace.OpenConfiguration()
-            cfg.activates = true
-            cfg.hides = false
-            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+        if wasMinimized {
+            try? await Task.sleep(nanoseconds: 70_000_000)
         }
-    }
 
-    private func minimizeTarget(running: NSRunningApplication, windowId: UInt32?, windowTitle: String?) async {
-        let pid = running.processIdentifier
-        if let win = findAXWindow(pid: pid, windowId: windowId, title: windowTitle) ?? visibleStandardWindow(for: pid) {
-            if Self.probeIsWindowFullscreen(win) {
-                if windowId == nil {
-                    running.hide()
-                } else {
-                    // Exit fullscreen first, or hide if single window
-                    let totalWins = Self.probeStandardWindows(for: pid).count
-                    if totalWins <= 1 {
-                        running.hide()
-                    } else {
-                        _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
-                        try? await Task.sleep(nanoseconds: 550_000_000)
-                        _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        // Case 1: Target window is visible on an active Space (current monitor or another monitor's active Space).
+        if hasAXWindow {
+            await runOnActionQueue {
+                if let axWin = Self.findAXWindowSync(pid: pid, windowId: windowId, title: lookupTitle) {
+                    _ = AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementSetAttributeValue(axWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
+                }
+            }
+            await forceActivateApp(running: running, bundleId: bundleId, allowLaunchServicesFallback: true)
+            // Re-assert key/main window after activation so Electron/Chromium windows immediately accept input.
+            await runOnActionQueue {
+                let appEl = Self.makeAXApp(pid)
+                _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                if let axWin = Self.findAXWindowSync(pid: pid, windowId: windowId, title: lookupTitle) {
+                    _ = AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementSetAttributeValue(axWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
+                }
+            }
+            return
+        }
+
+        // Case 2: Target window is OFF-SPACE (or minimized on another Space):
+        // Press its exact item in the app's native "Window" menu FIRST so macOS performs a single,
+        // non-competing Space transition straight to that window, then enforce foreground focus!
+        if let lookupTitle, !lookupTitle.isEmpty {
+            let switchedViaMenu = await runOnActionQueue {
+                Self.selectWindowViaMenuBarSync(pid: pid, title: lookupTitle)
+            }
+            if switchedViaMenu {
+                try? await Task.sleep(nanoseconds: 110_000_000)
+                await forceActivateApp(running: running, bundleId: bundleId, allowLaunchServicesFallback: false)
+                try? await Task.sleep(nanoseconds: 240_000_000)
+                await runOnActionQueue {
+                    let appEl = Self.makeAXApp(pid)
+                    _ = AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    if let landedWin = Self.findAXWindowSync(pid: pid, windowId: windowId, title: lookupTitle) {
+                        _ = AXUIElementSetAttributeValue(landedWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                        _ = AXUIElementSetAttributeValue(landedWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        _ = AXUIElementPerformAction(landedWin, kAXRaiseAction as CFString)
                     }
                 }
                 return
             }
-            if AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
-                return
+        }
+
+        // Case 3: App-level tap on a running app with off-Space / minimized-in-Dock / zero windows.
+        // Try first Window-menu entry if there are zero active AX windows (unminimizes Dock windows!).
+        if !hasAnyAXWindow {
+            let menuSwitched = await runOnActionQueue { () -> Bool in
+                let menuEntries = Self.probeWindowMenuItems(for: pid)
+                if let first = menuEntries.first {
+                    return Self.selectWindowViaMenuBarSync(pid: pid, title: first.title)
+                }
+                return false
             }
-            if pressWindowButton(win, attribute: kAXMinimizeButtonAttribute as CFString) {
+            if menuSwitched {
+                try? await Task.sleep(nanoseconds: 110_000_000)
+                await forceActivateApp(running: running, bundleId: bundleId, allowLaunchServicesFallback: false)
                 return
             }
         }
-        if windowId == nil {
+
+        // Final fallback: LaunchServices openApplication activates & creates a fresh window if needed.
+        if let url = running.bundleURL ?? appURL(for: bundleId) {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            cfg.hides = false
+            cfg.createsNewApplicationInstance = false
+            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+        }
+        await forceActivateApp(running: running, bundleId: bundleId, allowLaunchServicesFallback: false)
+    }
+
+    private func minimizeTarget(running: NSRunningApplication, windowId: UInt32?, windowTitle: String?) async {
+        let pid = running.processIdentifier
+        enum MinResult: Sendable { case done, hideApp, exitFSAndMin }
+
+        let result: MinResult = await runOnActionQueue {
+            if let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.visibleStandardWindowSync(for: pid) {
+                if Self.probeIsWindowFullscreen(win) {
+                    if windowId == nil {
+                        return .hideApp
+                    }
+                    let totalWins = Self.probeStandardWindows(for: pid).count
+                    if totalWins <= 1 {
+                        return .hideApp
+                    }
+                    _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
+                    return .exitFSAndMin
+                }
+                if AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+                    return .done
+                }
+                if Self.pressWindowButtonSync(win, attribute: kAXMinimizeButtonAttribute as CFString) {
+                    return .done
+                }
+            }
+            return windowId == nil ? .hideApp : .done
+        }
+
+        switch result {
+        case .done:
+            return
+        case .hideApp:
             running.hide()
+        case .exitFSAndMin:
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            await runOnActionQueue {
+                if let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle) {
+                    _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                }
+            }
         }
     }
 
@@ -484,40 +714,80 @@ public final class MacDeckManager: ObservableObject {
         windowTitle: String?
     ) async {
         let pid = running.processIdentifier
-        guard let win = findAXWindow(pid: pid, windowId: windowId, title: windowTitle) ?? primaryStandardWindow(for: pid) else {
-            return
-        }
+        let screens = orderedScreens()
+        let screenVisibleFrames = screens.map(\.visibleFrame)
+        let screenFullFrames = screens.map(\.frame)
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let frameKey = windowId.map { "\(bundleId)#\($0)" } ?? bundleId
 
-        if Self.probeIsWindowFullscreen(win) {
-            _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
+        let wasFS: Bool = await runOnActionQueue {
+            guard let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.primaryStandardWindowSync(for: pid) else {
+                return false
+            }
+            if Self.probeIsWindowFullscreen(win) {
+                _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
+                return true
+            }
+            return false
+        }
+        if wasFS {
             lastKnownFullscreen[bundleId] = false
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
 
-        let targetScreen = screenContaining(window: win) ?? NSScreen.main ?? NSScreen.screens.first
-        guard let screen = targetScreen,
-              let primaryHeight = NSScreen.screens.first?.frame.height else {
-            _ = pressWindowButton(win, attribute: kAXZoomButtonAttribute as CFString)
-            return
+        let existingPrior = priorFrames[frameKey]
+        let updatedPrior: CGRect?? = await runOnActionQueue {
+            guard let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.primaryStandardWindowSync(for: pid) else {
+                return nil
+            }
+            guard primaryHeight > 0, !screenFullFrames.isEmpty else {
+                _ = Self.pressWindowButtonSync(win, attribute: kAXZoomButtonAttribute as CFString)
+                return nil
+            }
+
+            let screenIdx: Int = {
+                if let rect = Self.probeAXFrame(win) {
+                    let cocoaCenter = CGPoint(x: rect.midX, y: primaryHeight - rect.midY)
+                    if let idx = screenFullFrames.firstIndex(where: { $0.contains(cocoaCenter) }) {
+                        return idx
+                    }
+                }
+                return 0
+            }()
+
+            let visible = screenVisibleFrames[screenIdx]
+            let targetOrigin = CGPoint(x: visible.minX, y: primaryHeight - visible.maxY)
+            let targetSize = CGSize(width: visible.width, height: visible.height)
+            var nextPrior: CGRect?? = nil
+
+            if let currentRect = Self.probeAXFrame(win) {
+                let alreadyMax = abs(currentRect.width - targetSize.width) < 16
+                    && abs(currentRect.height - targetSize.height) < 28
+                if alreadyMax, let restore = existingPrior {
+                    if Self.setWindowFrameSync(win, origin: restore.origin, size: restore.size) {
+                        return .some(nil) // clear stored prior frame
+                    }
+                } else if !alreadyMax {
+                    nextPrior = .some(currentRect)
+                }
+            }
+
+            if Self.setWindowFrameSync(win, origin: targetOrigin, size: targetSize) {
+                return nextPrior
+            }
+            _ = Self.pressWindowButtonSync(win, attribute: kAXZoomButtonAttribute as CFString)
+            return nextPrior
         }
 
-        let visible = screen.visibleFrame
-        let targetOrigin = CGPoint(x: visible.minX, y: primaryHeight - visible.maxY)
-        let targetSize = CGSize(width: visible.width, height: visible.height)
-        let frameKey = windowId.map { "\(bundleId)#\($0)" } ?? bundleId
-
-        if let currentRect = windowFrame(win) {
-            let alreadyMax = abs(currentRect.width - targetSize.width) < 16
-                && abs(currentRect.height - targetSize.height) < 28
-            if alreadyMax, let restore = priorFrames.removeValue(forKey: frameKey) {
-                if setWindowFrame(win, origin: restore.origin, size: restore.size) { return }
-            } else if !alreadyMax {
-                priorFrames[frameKey] = currentRect
+        if let outer = updatedPrior {
+            if let saved = outer {
+                priorFrames[frameKey] = saved
+            } else {
+                priorFrames.removeValue(forKey: frameKey)
             }
         }
-
-        if setWindowFrame(win, origin: targetOrigin, size: targetSize) { return }
-        _ = pressWindowButton(win, attribute: kAXZoomButtonAttribute as CFString)
     }
 
     /// Moves the targeted window across monitors:
@@ -536,53 +806,87 @@ public final class MacDeckManager: ObservableObject {
               let primaryHeight = NSScreen.screens.first?.frame.height else {
             return
         }
+        let screenFullFrames = screens.map(\.frame)
+        let screenVisibleFrames = screens.map(\.visibleFrame)
 
         let pid = running.processIdentifier
-        let initiallyVisible = (findAXWindow(pid: pid, windowId: windowId, title: windowTitle) != nil)
+        let initiallyVisible: Bool = await runOnActionQueue {
+            Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle) != nil
+        }
         await openOrFocusWindow(bundleId: bundleId, running: running, windowId: windowId, windowTitle: windowTitle)
-        try? await Task.sleep(nanoseconds: initiallyVisible ? 180_000_000 : 460_000_000)
+        try? await Task.sleep(nanoseconds: initiallyVisible ? 120_000_000 : 420_000_000)
 
-        guard let win = findAXWindow(pid: pid, windowId: windowId, title: windowTitle) ?? primaryStandardWindow(for: pid) else {
-            return
+        struct MovePlan: Sendable {
+            let targetIdx: Int
+            let wasFullscreen: Bool
+        }
+        let plan: MovePlan? = await runOnActionQueue {
+            guard let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.primaryStandardWindowSync(for: pid) else {
+                return nil
+            }
+            let currentIdx: Int = {
+                if let rect = Self.probeAXFrame(win) {
+                    let cocoaCenter = CGPoint(x: rect.midX, y: primaryHeight - rect.midY)
+                    if let idx = screenFullFrames.firstIndex(where: { $0.contains(cocoaCenter) }) {
+                        return idx
+                    }
+                }
+                return 0
+            }()
+
+            let targetIdx: Int
+            if direction < 0 {
+                guard currentIdx > 0 else { return nil } // Already on leftmost display
+                targetIdx = currentIdx - 1
+            } else if direction > 0 {
+                guard currentIdx < screenFullFrames.count - 1 else { return nil } // Already on rightmost display
+                targetIdx = currentIdx + 1
+            } else {
+                targetIdx = (currentIdx + 1) % screenFullFrames.count
+            }
+
+            let wasFS = Self.probeIsWindowFullscreen(win)
+            if wasFS {
+                _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
+            }
+            return MovePlan(targetIdx: targetIdx, wasFullscreen: wasFS)
         }
 
-        let currentScreen = screenContaining(window: win) ?? NSScreen.main ?? screens[0]
-        let currentIdx = screens.firstIndex(where: { $0 == currentScreen }) ?? 0
-
-        let targetIdx: Int
-        if direction < 0 {
-            guard currentIdx > 0 else { return } // Already on leftmost display
-            targetIdx = currentIdx - 1
-        } else if direction > 0 {
-            guard currentIdx < screens.count - 1 else { return } // Already on rightmost display
-            targetIdx = currentIdx + 1
-        } else {
-            targetIdx = (currentIdx + 1) % screens.count
-        }
-
-        let wasFullscreen = Self.probeIsWindowFullscreen(win)
-        if wasFullscreen {
-            _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanFalse)
+        guard let plan else { return }
+        if plan.wasFullscreen {
             lastKnownFullscreen[bundleId] = false
-            try? await Task.sleep(nanoseconds: 650_000_000)
+            try? await Task.sleep(nanoseconds: 620_000_000)
         }
 
-        let nextScreen = screens[targetIdx]
-        let visible = nextScreen.visibleFrame
-        let currentSize = windowFrame(win)?.size ?? CGSize(width: min(1100, visible.width * 0.85), height: min(760, visible.height * 0.85))
-        let newWidth = min(currentSize.width, visible.width)
-        let newHeight = min(currentSize.height, visible.height)
-        let newOrigin = CGPoint(
-            x: visible.minX + (visible.width - newWidth) * 0.5,
-            y: primaryHeight - (visible.minY + (visible.height + newHeight) * 0.5)
-        )
+        let visible = screenVisibleFrames[plan.targetIdx]
+        await runOnActionQueue {
+            guard let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.primaryStandardWindowSync(for: pid) else {
+                return
+            }
+            let currentSize = Self.probeAXFrame(win)?.size
+                ?? CGSize(width: min(1100, visible.width * 0.85), height: min(760, visible.height * 0.85))
+            let newWidth = min(currentSize.width, visible.width)
+            let newHeight = min(currentSize.height, visible.height)
+            let newOrigin = CGPoint(
+                x: visible.minX + (visible.width - newWidth) * 0.5,
+                y: primaryHeight - (visible.minY + (visible.height + newHeight) * 0.5)
+            )
+            _ = Self.setWindowFrameSync(win, origin: newOrigin, size: CGSize(width: newWidth, height: newHeight))
+            _ = AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        }
+        lastKnownDisplayIndex[bundleId] = plan.targetIdx + 1
 
-        _ = setWindowFrame(win, origin: newOrigin, size: CGSize(width: newWidth, height: newHeight))
-        lastKnownDisplayIndex[bundleId] = targetIdx + 1
-
-        if wasFullscreen {
-            try? await Task.sleep(nanoseconds: 260_000_000)
-            _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanTrue)
+        if plan.wasFullscreen {
+            try? await Task.sleep(nanoseconds: 240_000_000)
+            await runOnActionQueue {
+                if let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                    ?? Self.primaryStandardWindowSync(for: pid) {
+                    _ = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanTrue)
+                }
+            }
             lastKnownFullscreen[bundleId] = true
         }
     }
@@ -593,14 +897,18 @@ public final class MacDeckManager: ObservableObject {
         windowTitle: String?
     ) async {
         let pid = running.processIdentifier
-        if let win = findAXWindow(pid: pid, windowId: windowId, title: windowTitle) ?? primaryStandardWindow(for: pid) {
-            if pressWindowButton(win, attribute: kAXCloseButtonAttribute as CFString) {
-                return
+        let closedDirectly: Bool = await runOnActionQueue {
+            if let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.primaryStandardWindowSync(for: pid) {
+                return Self.pressWindowButtonSync(win, attribute: kAXCloseButtonAttribute as CFString)
             }
+            return false
         }
+        if closedDirectly { return }
+
         // Fallback: focus the window and send Cmd+W
         await openOrFocusWindow(bundleId: running.bundleIdentifier ?? "", running: running, windowId: windowId, windowTitle: windowTitle)
-        try? await Task.sleep(nanoseconds: 160_000_000)
+        try? await Task.sleep(nanoseconds: 140_000_000)
         postKeyCombo(keyCode: 13, flags: .maskCommand) // Cmd+W
     }
 
@@ -609,20 +917,25 @@ public final class MacDeckManager: ObservableObject {
         bundleId: String,
         windowId: UInt32?,
         windowTitle: String?
-    ) {
-        if let win = findAXWindow(pid: pid, windowId: windowId, title: windowTitle)
-            ?? visibleStandardWindow(for: pid)
-            ?? primaryStandardWindow(for: pid) {
-            let currentlyFS = Self.probeIsWindowFullscreen(win)
-            let target: CFBoolean = currentlyFS ? kCFBooleanFalse : kCFBooleanTrue
-            if AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, target) == .success {
-                lastKnownFullscreen[bundleId] = !currentlyFS
-                return
+    ) async {
+        let newFSState: Bool? = await runOnActionQueue {
+            if let win = Self.findAXWindowSync(pid: pid, windowId: windowId, title: windowTitle)
+                ?? Self.visibleStandardWindowSync(for: pid)
+                ?? Self.primaryStandardWindowSync(for: pid) {
+                let currentlyFS = Self.probeIsWindowFullscreen(win)
+                let target: CFBoolean = currentlyFS ? kCFBooleanFalse : kCFBooleanTrue
+                if AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, target) == .success {
+                    return !currentlyFS
+                }
+                if Self.pressWindowButtonSync(win, attribute: "AXFullScreenButton" as CFString) {
+                    return !currentlyFS
+                }
             }
-            if pressWindowButton(win, attribute: "AXFullScreenButton" as CFString) {
-                lastKnownFullscreen[bundleId] = !currentlyFS
-                return
-            }
+            return nil
+        }
+        if let newFSState {
+            lastKnownFullscreen[bundleId] = newFSState
+            return
         }
         postKeyCombo(keyCode: 3, flags: [.maskControl, .maskCommand]) // Ctrl+Cmd+F
     }
@@ -657,12 +970,16 @@ public final class MacDeckManager: ObservableObject {
     }
 
     private func rebuildDeckItems(broadcast: Bool, forceBroadcast: Bool) {
-        if isProbingInBackground && !forceBroadcast { return }
+        if isProbingInBackground {
+            pendingReprobe = true
+            if forceBroadcast { pendingReprobeForce = true }
+            return
+        }
         isProbingInBackground = true
 
         let allowed = allowedBundleIDs
-        let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let frontmostBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let workspaceFrontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let workspaceFrontmostBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let screens = orderedScreens().map(\.frame)
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let displayCount = max(1, screens.count)
@@ -707,6 +1024,7 @@ public final class MacDeckManager: ObservableObject {
 
         probeQueue.async { [weak self] in
             let cgWindowsByPID = Self.probeAllCGWindowsByPID(screenFrames: screens, primaryHeight: primaryHeight)
+            let effectiveFrontmostPid = (axTrusted ? Self.probeSystemFocusedPID() : nil) ?? workspaceFrontmostPid
             var probed: [ProbedAppState] = []
             probed.reserveCapacity(allowed.count)
 
@@ -740,8 +1058,10 @@ public final class MacDeckManager: ObservableObject {
                     }
 
                     let axWins = Self.probeStandardWindows(for: inst.pid)
-                    let focusedAXWinId: UInt32? = (frontmostPid == inst.pid)
-                        ? Self.probeFocusedWindowID(for: inst.pid)
+                    let menuItems = Self.probeWindowMenuItems(for: inst.pid)
+                    let isInstFrontmost = (effectiveFrontmostPid == inst.pid)
+                    let focusedAXWinId: UInt32? = isInstFrontmost
+                        ? Self.probeBestFocusedWindowID(for: inst.pid, axWins: axWins, cgList: cgList, menuItems: menuItems)
                         : nil
 
                     var seenWinIds = Set<UInt32>()
@@ -762,7 +1082,7 @@ public final class MacDeckManager: ObservableObject {
 
                         let isMin = inst.isHidden || Self.probeIsWindowMinimized(axWin)
                         let isFS = Self.probeIsWindowFullscreen(axWin) || (cgMatch?.looksFullscreen == true)
-                        let isFocused = (frontmostPid == inst.pid) && !isMin && (focusedAXWinId == rawId || (focusedAXWinId == nil && idx == 0))
+                        let isFocused = isInstFrontmost && !isMin && (focusedAXWinId == rawId || (focusedAXWinId == nil && idx == 0))
                         let dispIdx = cgMatch?.displayIndex ?? Self.probeDisplayIndexForAXWindow(axWin, screenFrames: screens, primaryHeight: primaryHeight)
                         let onOtherSpace = !isMin && !isFocused && (cgMatch.map { !$0.isOnscreen } ?? false)
 
@@ -780,13 +1100,11 @@ public final class MacDeckManager: ObservableObject {
                         ))
                     }
 
-                    // Merge genuine off-Space windows (omitted by AXUIElement because they live on another Space).
-                    // Match Window-menu titles 1-for-1 against active AX windows so duplicate titles work cleanly.
-                    let menuTitles = Self.probeWindowMenuTitles(for: inst.pid)
-                    var unmatchedMenuTitles = menuTitles
+                    // Match Window-menu items 1-for-1 against active AX windows so duplicate titles work cleanly.
+                    var unmatchedMenuItems = menuItems
                     for existingTitle in pidWindowTitles {
-                        if let matchIdx = unmatchedMenuTitles.firstIndex(where: { Self.windowTitlesMatch(existingTitle, $0) }) {
-                            unmatchedMenuTitles.remove(at: matchIdx)
+                        if let matchIdx = unmatchedMenuItems.firstIndex(where: { Self.windowTitlesMatch(existingTitle, $0.title) }) {
+                            unmatchedMenuItems.remove(at: matchIdx)
                         }
                     }
 
@@ -803,28 +1121,35 @@ public final class MacDeckManager: ObservableObject {
                         return (a.bounds.width * a.bounds.height) > (b.bounds.width * b.bounds.height)
                     }
 
-                    // If this app populates its macOS Window menu, treat unmatchedMenuTitles.count as
-                    // the authoritative ceiling on off-Space windows so hidden helper CGWindows cannot slip in.
-                    if !menuTitles.isEmpty {
-                        if unmatchedMenuTitles.isEmpty {
+                    // If this app populates its macOS Window menu, cap off-Space CGWindows to
+                    // unmatched non-minimized menu entries so hidden helper CGWindows cannot slip in.
+                    let activeMenuPoolCount = unmatchedMenuItems.count
+                    if !menuItems.isEmpty {
+                        if activeMenuPoolCount == 0 {
                             offSpaceCandidates.removeAll()
-                        } else if offSpaceCandidates.count > unmatchedMenuTitles.count {
-                            offSpaceCandidates = Array(offSpaceCandidates.prefix(unmatchedMenuTitles.count))
+                        } else if offSpaceCandidates.count > activeMenuPoolCount {
+                            offSpaceCandidates = Array(offSpaceCandidates.prefix(activeMenuPoolCount))
                         }
                     }
 
                     for cgEntry in offSpaceCandidates {
+                        var matchedMenu: ParsedWindowMenuItem?
                         var title = ""
                         if !cgEntry.name.isEmpty {
                             title = cgEntry.name
-                            if let matchIdx = unmatchedMenuTitles.firstIndex(where: { Self.windowTitlesMatch(cgEntry.name, $0) }) {
-                                unmatchedMenuTitles.remove(at: matchIdx)
+                            if let matchIdx = unmatchedMenuItems.firstIndex(where: { Self.windowTitlesMatch(cgEntry.name, $0.title) }) {
+                                matchedMenu = unmatchedMenuItems.remove(at: matchIdx)
                             }
                         } else if let cached = titleCache[cgEntry.windowId],
-                                  let matchIdx = unmatchedMenuTitles.firstIndex(where: { Self.windowTitlesMatch(cached, $0) }) {
-                            title = unmatchedMenuTitles.remove(at: matchIdx)
-                        } else if !unmatchedMenuTitles.isEmpty {
-                            title = unmatchedMenuTitles.removeFirst()
+                                  let matchIdx = unmatchedMenuItems.firstIndex(where: { Self.windowTitlesMatch(cached, $0.title) }) {
+                            matchedMenu = unmatchedMenuItems.remove(at: matchIdx)
+                            title = matchedMenu?.title ?? cached
+                        } else if let nonMinIdx = unmatchedMenuItems.firstIndex(where: { !$0.isMinimized }) {
+                            matchedMenu = unmatchedMenuItems.remove(at: nonMinIdx)
+                            title = matchedMenu?.title ?? ""
+                        } else if !unmatchedMenuItems.isEmpty {
+                            matchedMenu = unmatchedMenuItems.removeFirst()
+                            title = matchedMenu?.title ?? ""
                         } else if let cached = titleCache[cgEntry.windowId], !cached.isEmpty {
                             title = cached
                         }
@@ -835,25 +1160,45 @@ public final class MacDeckManager: ObservableObject {
                             discoveredTitles[cgEntry.windowId] = title
                         }
 
-                        if !inst.isHidden { anyVisibleStandard = true }
+                        let isMin = inst.isHidden || (matchedMenu?.isMinimized == true)
+                        let isFocused = isInstFrontmost && !isMin && (matchedMenu?.isActive == true) && !combinedWindows.contains(where: \.isFocused)
+                        if !isMin { anyVisibleStandard = true }
 
                         combinedWindows.append(DeckWindowItem(
                             windowId: cgEntry.windowId,
                             pid: inst.pid,
                             title: title,
-                            isFocused: false,
-                            isMinimized: inst.isHidden,
+                            isFocused: isFocused,
+                            isMinimized: isMin,
                             isFullscreen: cgEntry.looksFullscreen,
                             displayIndex: cgEntry.displayIndex,
-                            isOnOtherSpace: !cgEntry.isOnscreen
+                            isOnOtherSpace: !cgEntry.isOnscreen && !isMin
+                        ))
+                    }
+
+                    // Synthesize remaining minimized-on-other-Space windows from the Window menu
+                    // (e.g. a window minimized to the Dock on another Space whose CGWindow shrank to a thumbnail).
+                    for (mIdx, menuEntry) in unmatchedMenuItems.enumerated() where menuEntry.isMinimized {
+                        let syntheticId = UInt32(bitPattern: Int32(inst.pid) &* 10_000 &+ Int32(900 + mIdx))
+                        discoveredTitles[syntheticId] = menuEntry.title
+                        combinedWindows.append(DeckWindowItem(
+                            windowId: syntheticId,
+                            pid: inst.pid,
+                            title: menuEntry.title,
+                            isFocused: false,
+                            isMinimized: true,
+                            isFullscreen: false,
+                            displayIndex: knownDisp[bundleId],
+                            isOnOtherSpace: true
                         ))
                     }
                 }
 
-                // Sort windows cleanly: Focused first, then open/fullscreen, then minimized
+                // Sort windows cleanly: Focused first, then active-Space visible, then off-Space, then minimized
                 combinedWindows.sort { a, b in
                     if a.isFocused != b.isFocused { return a.isFocused }
                     if a.isMinimized != b.isMinimized { return !a.isMinimized }
+                    if a.isOnOtherSpace != b.isOnOtherSpace { return !a.isOnOtherSpace }
                     return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
                 }
 
@@ -872,7 +1217,14 @@ public final class MacDeckManager: ObservableObject {
                     return knownFS[bundleId] ?? false
                 }()
 
-                let appIsFrontmost = (frontmostBundleId == bundleId) && !appIsMinimized
+                let matchesLivePid = effectiveFrontmostPid.map { pid in instances.contains(where: { $0.pid == pid }) } ?? false
+                let appIsFrontmost: Bool = {
+                    guard !appIsMinimized else { return false }
+                    if effectiveFrontmostPid != nil {
+                        return matchesLivePid
+                    }
+                    return workspaceFrontmostBundleId == bundleId
+                }()
                 let primaryDisplay = combinedWindows.first?.displayIndex ?? knownDisp[bundleId]
                 let onOtherSpace = !appIsMinimized && !appIsFrontmost && !combinedWindows.isEmpty && combinedWindows.allSatisfy(\.isOnOtherSpace) && !anyVisibleStandard
 
@@ -892,6 +1244,10 @@ public final class MacDeckManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isProbingInBackground = false
+
+                if let livePid = effectiveFrontmostPid {
+                    self.axObserver?.observe(pid: livePid)
+                }
 
                 var items: [DeckAppItem] = []
                 var signatures: [DeckStateSignature] = []
@@ -965,6 +1321,13 @@ public final class MacDeckManager: ObservableObject {
                         type: ControlOpcode.deckState.rawValue
                     )
                 }
+
+                if self.pendingReprobe {
+                    let rerunForce = self.pendingReprobeForce
+                    self.pendingReprobe = false
+                    self.pendingReprobeForce = false
+                    self.rebuildDeckItems(broadcast: true, forceBroadcast: rerunForce)
+                }
             }
         }
     }
@@ -982,7 +1345,11 @@ public final class MacDeckManager: ObservableObject {
         for name in names {
             let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.rebuildDeckItems(broadcast: true, forceBroadcast: false)
+                    guard let self else { return }
+                    if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+                        self.axObserver?.observe(pid: frontPid)
+                    }
+                    self.rebuildDeckItems(broadcast: true, forceBroadcast: false)
                 }
             }
             workspaceObservers.append(obs)
@@ -1001,7 +1368,7 @@ public final class MacDeckManager: ObservableObject {
 
     private func startStateWatcher() {
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.allowedBundleIDs.isEmpty else { return }
                 let trusted = AXIsProcessTrusted()
@@ -1052,48 +1419,84 @@ public final class MacDeckManager: ObservableObject {
         }
     }
 
-    private func findAXWindow(pid: pid_t, windowId: UInt32?, title: String?) -> AXUIElement? {
-        let windows = Self.probeStandardWindows(for: pid)
+    private func postKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
+        if let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
+           let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
+            down.flags = flags
+            up.flags = flags
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        }
+    }
+
+    // MARK: - Background-Safe Nonisolated AX Helpers & Probes
+
+    private nonisolated static func makeAXApp(_ pid: pid_t) -> AXUIElement {
+        let el = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(el, 0.35)
+        return el
+    }
+
+    private nonisolated static func probeSystemFocusedPID() -> pid_t? {
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.25)
+        var focusedAppRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute as CFString, &focusedAppRef) == .success,
+              let focusedAppRef else {
+            return nil
+        }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(focusedAppRef as! AXUIElement, &pid) == .success, pid > 0 else {
+            return nil
+        }
+        return pid
+    }
+
+    private nonisolated static func findAXWindowSync(pid: pid_t, windowId: UInt32?, title: String?) -> AXUIElement? {
+        let windows = probeStandardWindows(for: pid)
         if let windowId {
-            if let exact = windows.first(where: { Self.probeWindowID($0) == windowId }) {
+            if let exact = windows.first(where: { probeWindowID($0) == windowId }) {
                 return exact
             }
         }
         if let title, !title.isEmpty {
-            if let byTitle = windows.first(where: { Self.probeWindowTitle($0) == title }) {
-                return byTitle
+            if let byExact = windows.first(where: { probeWindowTitle($0).caseInsensitiveCompare(title) == .orderedSame }) {
+                return byExact
             }
-            if let byContains = windows.first(where: { Self.probeWindowTitle($0).localizedCaseInsensitiveContains(title) }) {
-                return byContains
+            if let byMatch = windows.first(where: { windowTitlesMatch(probeWindowTitle($0), title) }) {
+                return byMatch
             }
         }
-        return windowId == nil ? primaryStandardWindow(for: pid) : nil
+        return windowId == nil ? primaryStandardWindowSync(for: pid) : nil
     }
 
-    private func isSpecificWindowFocused(pid: pid_t, windowId: UInt32?) -> Bool {
+    private nonisolated static func isSpecificWindowFocusedSync(pid: pid_t, windowId: UInt32?) -> Bool {
         guard let windowId else { return true }
-        guard let focusedId = Self.probeFocusedWindowID(for: pid) else { return false }
+        let axWins = probeStandardWindows(for: pid)
+        guard let focusedId = probeBestFocusedWindowID(for: pid, axWins: axWins, cgList: [], menuItems: []) else {
+            return false
+        }
         return focusedId == windowId
     }
 
-    private func primaryStandardWindow(for pid: pid_t) -> AXUIElement? {
-        let appElement = AXUIElementCreateApplication(pid)
+    private nonisolated static func primaryStandardWindowSync(for pid: pid_t) -> AXUIElement? {
+        let appElement = makeAXApp(pid)
         for attr in [kAXFocusedWindowAttribute as CFString, kAXMainWindowAttribute as CFString] {
             var ref: CFTypeRef?
             if AXUIElementCopyAttributeValue(appElement, attr, &ref) == .success, let ref {
                 return (ref as! AXUIElement)
             }
         }
-        return visibleStandardWindow(for: pid) ?? Self.probeStandardWindows(for: pid).first
+        return visibleStandardWindowSync(for: pid) ?? probeStandardWindows(for: pid).first
     }
 
-    private func visibleStandardWindow(for pid: pid_t) -> AXUIElement? {
-        Self.probeStandardWindows(for: pid).first(where: { !Self.probeIsWindowMinimized($0) })
+    private nonisolated static func visibleStandardWindowSync(for pid: pid_t) -> AXUIElement? {
+        probeStandardWindows(for: pid).first(where: { !probeIsWindowMinimized($0) })
     }
 
-    /// Uses the app's native "Window" AXMenuBar menu to switch straight to an off-Space or Fullscreen window!
-    private func selectWindowViaMenuBar(pid: pid_t, title: String) -> Bool {
-        let appElement = AXUIElementCreateApplication(pid)
+    /// Uses the app's native "Window" AXMenuBar menu to switch straight to an off-Space or minimized window!
+    private nonisolated static func selectWindowViaMenuBarSync(pid: pid_t, title: String) -> Bool {
+        let appElement = makeAXApp(pid)
         var menuBarRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
               let menuBarRef else {
@@ -1107,7 +1510,7 @@ public final class MacDeckManager: ObservableObject {
         }
 
         for barItem in barItems {
-            let barTitle = Self.probeAXTitle(barItem)
+            let barTitle = probeAXTitle(barItem)
             guard barTitle.caseInsensitiveCompare("Window") == .orderedSame else { continue }
             var subMenusRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(barItem, kAXChildrenAttribute as CFString, &subMenusRef) == .success,
@@ -1121,20 +1524,24 @@ public final class MacDeckManager: ObservableObject {
                 continue
             }
 
-            if let exact = items.first(where: { Self.probeAXTitle($0) == title }) {
+            // Restrict matching to the actual open-windows portion of the Window menu
+            // so we never accidentally press a command item like "Move All to <Display>".
+            let parsedEntries = items.map { ($0, buildWindowMenuEntry($0)) }
+            let validWindowTitles = Set(extractWindowItemsFromMenuItems(parsedEntries.map(\.1)).map { $0.title.lowercased() })
+            let candidateElements = parsedEntries.filter { validWindowTitles.contains($0.1.title.lowercased()) }.map(\.0)
+            let searchPool = candidateElements.isEmpty ? items : candidateElements
+
+            if let exact = searchPool.first(where: { probeAXTitle($0).caseInsensitiveCompare(title) == .orderedSame }) {
                 return AXUIElementPerformAction(exact, kAXPressAction as CFString) == .success
             }
-            if let partial = items.first(where: {
-                let t = Self.probeAXTitle($0)
-                return !t.isEmpty && (t.localizedCaseInsensitiveContains(title) || title.localizedCaseInsensitiveContains(t))
-            }) {
-                return AXUIElementPerformAction(partial, kAXPressAction as CFString) == .success
+            if let matched = searchPool.first(where: { windowTitlesMatch(probeAXTitle($0), title) }) {
+                return AXUIElementPerformAction(matched, kAXPressAction as CFString) == .success
             }
         }
         return false
     }
 
-    private func pressWindowButton(_ win: AXUIElement, attribute: CFString) -> Bool {
+    private nonisolated static func pressWindowButtonSync(_ win: AXUIElement, attribute: CFString) -> Bool {
         var btnRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(win, attribute, &btnRef) == .success, let btnRef else {
             return false
@@ -1143,11 +1550,7 @@ public final class MacDeckManager: ObservableObject {
         return AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success
     }
 
-    private func windowFrame(_ win: AXUIElement) -> CGRect? {
-        Self.probeAXFrame(win)
-    }
-
-    private func setWindowFrame(_ win: AXUIElement, origin: CGPoint, size: CGSize) -> Bool {
+    private nonisolated static func setWindowFrameSync(_ win: AXUIElement, origin: CGPoint, size: CGSize) -> Bool {
         var mutableOrigin = origin
         var mutableSize = size
         guard let posVal = AXValueCreate(.cgPoint, &mutableOrigin),
@@ -1159,27 +1562,6 @@ public final class MacDeckManager: ObservableObject {
         return pOK && sOK
     }
 
-    private func screenContaining(window win: AXUIElement) -> NSScreen? {
-        guard let rect = windowFrame(win),
-              let primaryHeight = NSScreen.screens.first?.frame.height else {
-            return nil
-        }
-        let cocoaCenter = CGPoint(x: rect.midX, y: primaryHeight - rect.midY)
-        return NSScreen.screens.first(where: { $0.frame.contains(cocoaCenter) })
-    }
-
-    private func postKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
-           let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
-            down.flags = flags
-            up.flags = flags
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
-        }
-    }
-
-    // MARK: - Background-Safe Nonisolated Probes
-
     private nonisolated static func probeWindowID(_ win: AXUIElement) -> UInt32? {
         guard let fn = resolvedAXGetWindowID else { return nil }
         var wid: CGWindowID = 0
@@ -1187,14 +1569,69 @@ public final class MacDeckManager: ObservableObject {
         return wid
     }
 
-    private nonisolated static func probeFocusedWindowID(for pid: pid_t) -> UInt32? {
-        let appElement = AXUIElementCreateApplication(pid)
+    /// Multi-stage focused window resolver for single- & multi-window apps across monitors and Spaces:
+    /// 1. `kAXFocusedWindowAttribute` (only when it resolves to a valid window ID)
+    /// 2. `kAXMainWindowAttribute` (fallthrough if focused window returned a popover/nil)
+    /// 3. Per-window `kAXFocusedAttribute` / `kAXMainAttribute`
+    /// 4. Window-menu active checkmark (`✓`) matched to an AX window title
+    /// 5. Frontmost onscreen CGWindow z-order for this PID
+    private nonisolated static func probeBestFocusedWindowID(
+        for pid: pid_t,
+        axWins: [AXUIElement],
+        cgList: [CGWindowEntry],
+        menuItems: [ParsedWindowMenuItem]
+    ) -> UInt32? {
+        let appElement = makeAXApp(pid)
+        let axIds = Set(axWins.compactMap { probeWindowID($0) })
+
         var ref: CFTypeRef?
-        if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &ref) == .success, let ref {
-            return probeWindowID(ref as! AXUIElement)
+        if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &ref) == .success,
+           let ref,
+           let wid = probeWindowID(ref as! AXUIElement),
+           axIds.isEmpty || axIds.contains(wid) {
+            return wid
         }
-        if AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &ref) == .success, let ref {
-            return probeWindowID(ref as! AXUIElement)
+
+        ref = nil
+        if AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &ref) == .success,
+           let ref,
+           let wid = probeWindowID(ref as! AXUIElement),
+           axIds.isEmpty || axIds.contains(wid) {
+            return wid
+        }
+
+        // Check individual AX windows for AXFocused or AXMain
+        for win in axWins {
+            var boolRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXFocusedAttribute as CFString, &boolRef) == .success,
+               (boolRef as? Bool) == true,
+               let wid = probeWindowID(win) {
+                return wid
+            }
+        }
+        for win in axWins {
+            var boolRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXMainAttribute as CFString, &boolRef) == .success,
+               (boolRef as? Bool) == true,
+               let wid = probeWindowID(win) {
+                return wid
+            }
+        }
+
+        // Check Window-menu active checkmark ("✓") matched against AX windows
+        if let activeMenu = menuItems.first(where: \.isActive) {
+            for win in axWins {
+                if windowTitlesMatch(probeWindowTitle(win), activeMenu.title),
+                   let wid = probeWindowID(win) {
+                    return wid
+                }
+            }
+        }
+
+        // Fallback to topmost onscreen WindowServer z-order belonging to this PID
+        if let topCG = cgList.filter({ $0.isOnscreen && (axIds.isEmpty || axIds.contains($0.windowId)) })
+            .min(by: { $0.zOrder < $1.zOrder }) {
+            return topCG.windowId
         }
         return nil
     }
@@ -1299,6 +1736,10 @@ public final class MacDeckManager: ObservableObject {
     }
 
     public nonisolated static func extractWindowTitlesFromMenuItems(_ entries: [WindowMenuEntry]) -> [String] {
+        extractWindowItemsFromMenuItems(entries).map(\.title)
+    }
+
+    public nonisolated static func extractWindowItemsFromMenuItems(_ entries: [WindowMenuEntry]) -> [ParsedWindowMenuItem] {
         let alwaysExcludedExact: Set<String> = [
             "minimize", "minimize all", "zoom", "zoom all", "fill", "center",
             "move & resize", "full screen tile", "tile window to left of screen",
@@ -1360,6 +1801,16 @@ public final class MacDeckManager: ObservableObject {
             mark == "✓" || mark == "♦" || mark == "•" || mark == "–" || mark == "-"
         }
 
+        func toParsed(_ section: [WindowMenuEntry]) -> [ParsedWindowMenuItem] {
+            section.map { entry in
+                ParsedWindowMenuItem(
+                    title: entry.title,
+                    isMinimized: entry.markChar == "♦",
+                    isActive: entry.markChar == "✓"
+                )
+            }
+        }
+
         // Standard AppKit/Chromium/Electron Window menus place all open windows
         // strictly AFTER "Bring All to Front" (with macOS 15+/26+ sometimes adding
         // "Move to <Display>" / "Move All to <Display>" below the window list).
@@ -1373,9 +1824,9 @@ public final class MacDeckManager: ObservableObject {
                 return filtered.isEmpty ? nil : filtered
             }
             if let marked = candidateSections.first(where: { $0.contains(where: { isWindowMark($0.markChar) }) }) {
-                return marked.map(\.title)
+                return toParsed(marked)
             }
-            return candidateSections.first?.map(\.title) ?? []
+            return candidateSections.first.map(toParsed) ?? []
         }
 
         // Fallback for custom Window menus without "Bring All to Front":
@@ -1384,9 +1835,9 @@ public final class MacDeckManager: ObservableObject {
             return filtered.isEmpty ? nil : filtered
         }
         if let marked = candidateSections.last(where: { $0.contains(where: { isWindowMark($0.markChar) }) }) {
-            return marked.map(\.title)
+            return toParsed(marked)
         }
-        return candidateSections.last?.map(\.title) ?? []
+        return candidateSections.last.map(toParsed) ?? []
     }
 
     private nonisolated static func probeAllCGWindowsByPID(
@@ -1399,7 +1850,7 @@ public final class MacDeckManager: ObservableObject {
         }
 
         var byPID: [pid_t: [CGWindowEntry]] = [:]
-        for info in rawList {
+        for (zIdx, info) in rawList.enumerated() {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
                   let pidInt = info[kCGWindowOwnerPID as String] as? Int32,
                   let winNum = info[kCGWindowNumber as String] as? UInt32,
@@ -1452,14 +1903,15 @@ public final class MacDeckManager: ObservableObject {
                 bounds: cgRect,
                 displayIndex: matchedDisplayIndex,
                 isOnscreen: isOnscreen,
-                looksFullscreen: looksFS
+                looksFullscreen: looksFS,
+                zOrder: zIdx
             ))
         }
         return byPID
     }
 
     private nonisolated static func probeStandardWindows(for pid: pid_t) -> [AXUIElement] {
-        let appElement = AXUIElementCreateApplication(pid)
+        let appElement = makeAXApp(pid)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success,
               let allWindows = value as? [AXUIElement] else {
@@ -1491,8 +1943,49 @@ public final class MacDeckManager: ObservableObject {
         }
     }
 
-    private nonisolated static func probeWindowMenuTitles(for pid: pid_t) -> [String] {
-        let appElement = AXUIElementCreateApplication(pid)
+    private nonisolated static func buildWindowMenuEntry(_ item: AXUIElement) -> WindowMenuEntry {
+        let title = probeAXTitle(item)
+
+        var markRef: CFTypeRef?
+        let mark: String = (AXUIElementCopyAttributeValue(item, "AXMenuItemMarkChar" as CFString, &markRef) == .success)
+            ? ((markRef as? String) ?? "")
+            : ""
+
+        var cmdCharRef: CFTypeRef?
+        let hasCmdChar = AXUIElementCopyAttributeValue(item, "AXMenuItemCmdChar" as CFString, &cmdCharRef) == .success
+            && !((cmdCharRef as? String)?.isEmpty ?? true)
+
+        var cmdVKeyRef: CFTypeRef?
+        let hasCmdVKey = AXUIElementCopyAttributeValue(item, "AXMenuItemCmdVirtualKey" as CFString, &cmdVKeyRef) == .success
+            && ((cmdVKeyRef as? Int) ?? 0) != 0
+
+        var childrenRef: CFTypeRef?
+        let hasSubmenu = AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &childrenRef) == .success
+            && !((childrenRef as? [AXUIElement])?.isEmpty ?? true)
+
+        var enabledRef: CFTypeRef?
+        let isEnabled = (AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabledRef) == .success)
+            ? ((enabledRef as? Bool) ?? true)
+            : true
+
+        var roleDescRef: CFTypeRef?
+        let roleDesc = (AXUIElementCopyAttributeValue(item, kAXRoleDescriptionAttribute as CFString, &roleDescRef) == .success)
+            ? ((roleDescRef as? String)?.lowercased() ?? "")
+            : ""
+
+        let isSep = title.isEmpty || roleDesc.contains("separator")
+        return WindowMenuEntry(
+            title: title,
+            markChar: mark,
+            hasCmdShortcut: hasCmdChar || hasCmdVKey,
+            hasSubmenu: hasSubmenu,
+            isEnabled: isEnabled,
+            isSeparator: isSep
+        )
+    }
+
+    private nonisolated static func probeWindowMenuItems(for pid: pid_t) -> [ParsedWindowMenuItem] {
+        let appElement = makeAXApp(pid)
         var menuBarRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
               let menuBarRef else {
@@ -1519,47 +2012,8 @@ public final class MacDeckManager: ObservableObject {
                 continue
             }
 
-            let entries: [WindowMenuEntry] = items.map { item in
-                let title = probeAXTitle(item)
-
-                var markRef: CFTypeRef?
-                let mark: String = (AXUIElementCopyAttributeValue(item, "AXMenuItemMarkChar" as CFString, &markRef) == .success)
-                    ? ((markRef as? String) ?? "")
-                    : ""
-
-                var cmdCharRef: CFTypeRef?
-                let hasCmdChar = AXUIElementCopyAttributeValue(item, "AXMenuItemCmdChar" as CFString, &cmdCharRef) == .success
-                    && !((cmdCharRef as? String)?.isEmpty ?? true)
-
-                var cmdVKeyRef: CFTypeRef?
-                let hasCmdVKey = AXUIElementCopyAttributeValue(item, "AXMenuItemCmdVirtualKey" as CFString, &cmdVKeyRef) == .success
-                    && ((cmdVKeyRef as? Int) ?? 0) != 0
-
-                var childrenRef: CFTypeRef?
-                let hasSubmenu = AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &childrenRef) == .success
-                    && !((childrenRef as? [AXUIElement])?.isEmpty ?? true)
-
-                var enabledRef: CFTypeRef?
-                let isEnabled = (AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabledRef) == .success)
-                    ? ((enabledRef as? Bool) ?? true)
-                    : true
-
-                var roleDescRef: CFTypeRef?
-                let roleDesc = (AXUIElementCopyAttributeValue(item, kAXRoleDescriptionAttribute as CFString, &roleDescRef) == .success)
-                    ? ((roleDescRef as? String)?.lowercased() ?? "")
-                    : ""
-
-                let isSep = title.isEmpty || roleDesc.contains("separator")
-                return WindowMenuEntry(
-                    title: title,
-                    markChar: mark,
-                    hasCmdShortcut: hasCmdChar || hasCmdVKey,
-                    hasSubmenu: hasSubmenu,
-                    isEnabled: isEnabled,
-                    isSeparator: isSep
-                )
-            }
-            return extractWindowTitlesFromMenuItems(entries)
+            let entries = items.map { buildWindowMenuEntry($0) }
+            return extractWindowItemsFromMenuItems(entries)
         }
         return []
     }

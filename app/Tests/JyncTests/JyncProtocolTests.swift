@@ -262,16 +262,21 @@ final class JyncProtocolTests: XCTestCase {
             ["(21) GTA 6 First Major Update - YouTube"]
         )
 
-        // Multi-window IDE menu
+        // Multi-window IDE menu (including minimized diamond mark "♦")
         let ideMenu: [WindowMenuEntry] = [
             WindowMenuEntry(title: "Minimize", hasCmdShortcut: true),
             WindowMenuEntry(title: "Bring All to Front"),
             WindowMenuEntry(title: "", isSeparator: true),
             WindowMenuEntry(title: "jync — launch.json", markChar: "✓"),
-            WindowMenuEntry(title: "teef — Dockerfile"),
+            WindowMenuEntry(title: "teef — Dockerfile", markChar: "♦"),
             WindowMenuEntry(title: "", isSeparator: true),
             WindowMenuEntry(title: "Move All to DELL S2721HGF (2)")
         ]
+        let parsedIDE = MacDeckManager.extractWindowItemsFromMenuItems(ideMenu)
+        XCTAssertEqual(parsedIDE, [
+            ParsedWindowMenuItem(title: "jync — launch.json", isMinimized: false, isActive: true),
+            ParsedWindowMenuItem(title: "teef — Dockerfile", isMinimized: true, isActive: false)
+        ])
         XCTAssertEqual(
             MacDeckManager.extractWindowTitlesFromMenuItems(ideMenu),
             ["jync — launch.json", "teef — Dockerfile"]
