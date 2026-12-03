@@ -108,6 +108,10 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     var showPortraitDeckOverlay by remember { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
 
+    fun setGestureLabelIfChanged(label: String) {
+        if (lastGestureLabel != label) lastGestureLabel = label
+    }
+
     fun cycleThreeFingerMode() {
         haptics.click()
         threeFingerMode = when (threeFingerMode) {
@@ -153,7 +157,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         threeFingerMode = threeFingerMode,
                         enableHoldForDeck = false,
                         haptics = haptics,
-                        onGestureLabel = { lastGestureLabel = it },
+                        onGestureLabel = ::setGestureLabelIfChanged,
                         onHoldForDeckTriggered = {},
                         modifier = Modifier.fillMaxSize()
                     )
@@ -305,10 +309,10 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     threeFingerMode = threeFingerMode,
                     enableHoldForDeck = !showPortraitDeckOverlay,
                     haptics = haptics,
-                    onGestureLabel = { lastGestureLabel = it },
+                    onGestureLabel = ::setGestureLabelIfChanged,
                     onHoldForDeckTriggered = {
                         showPortraitDeckOverlay = true
-                        lastGestureLabel = "Deck opened (hold pad)"
+                        setGestureLabelIfChanged("Deck opened (hold pad)")
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -674,9 +678,10 @@ private fun MultiTouchTrackpadSurface(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var holdProgress by remember { mutableFloatStateOf(0f) }
-    var holdCenter by remember { mutableStateOf<Offset?>(null) }
+    val activePointsState = remember { mutableStateOf<List<Offset>>(emptyList()) }
+    val holdProgressState = remember { mutableFloatStateOf(0f) }
+    val holdCenterState = remember { mutableStateOf<Offset?>(null) }
+    var hasActiveTouch by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -712,14 +717,18 @@ private fun MultiTouchTrackpadSurface(
                     fun cancelHold() {
                         holdJob?.cancel()
                         holdJob = null
-                        holdProgress = 0f
-                        holdCenter = null
+                        holdProgressState.floatValue = 0f
+                        holdCenterState.value = null
                     }
 
                     while (true) {
                         val event = awaitPointerEvent()
                         val active = event.changes.filter { it.pressed }
-                        activePoints = active.map { it.position }
+                        val touching = active.isNotEmpty()
+                        if (touching != hasActiveTouch) {
+                            hasActiveTouch = touching
+                        }
+                        activePointsState.value = if (touching) active.map { it.position } else emptyList()
 
                         if (active.isNotEmpty()) {
                             val now = System.currentTimeMillis()
@@ -753,15 +762,15 @@ private fun MultiTouchTrackpadSurface(
                                         cancelHold()
                                         holdJob = scope.launch {
                                             delay(150L)
-                                            holdCenter = anchor
+                                            holdCenterState.value = anchor
                                             val steps = 16
                                             for (step in 1..steps) {
-                                                holdProgress = step / steps.toFloat()
+                                                holdProgressState.floatValue = step / steps.toFloat()
                                                 delay(20L)
                                             }
                                             holdTriggered = true
-                                            holdProgress = 0f
-                                            holdCenter = null
+                                            holdProgressState.floatValue = 0f
+                                            holdCenterState.value = null
                                             haptics.gestureConfirm()
                                             onHoldForDeckTriggered()
                                         }
@@ -800,9 +809,9 @@ private fun MultiTouchTrackpadSurface(
                                     if (totalDistance > 16f) {
                                         cancelHold()
                                     }
-                                    if (abs(dx) > 0.35f || abs(dy) > 0.35f) {
-                                        TrackpadSender.sendMouseMove(dx.roundToInt(), dy.roundToInt())
-                                        val tickThreshold = if (isTapDragging) 34f else 48f
+                                    if (abs(dx) > 0.15f || abs(dy) > 0.15f) {
+                                        TrackpadSender.sendMouseMoveFloat(dx, dy)
+                                        val tickThreshold = if (isTapDragging) 38f else 64f
                                         if (dragHapticAccum >= tickThreshold) {
                                             dragHapticAccum = 0f
                                             haptics.dragTick(heavy = isTapDragging)
@@ -835,9 +844,9 @@ private fun MultiTouchTrackpadSurface(
                                             TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_OUT)
                                             onGestureLabel("2F Pinch Zoom Out (⌘-)")
                                             accumPinch = 0f
-                                        } else if (abs(deltaSpan) < 8f && (abs(dx) > 0.5f || abs(dy) > 0.5f)) {
-                                            TrackpadSender.sendScroll((dx * 2.2f).roundToInt(), (dy * 2.2f).roundToInt())
-                                            if (dragHapticAccum >= 44f) {
+                                        } else if (abs(deltaSpan) < 8f && (abs(dx) > 0.2f || abs(dy) > 0.2f)) {
+                                            TrackpadSender.sendScrollFloat(dx * 2.2f, dy * 2.2f)
+                                            if (dragHapticAccum >= 48f) {
                                                 dragHapticAccum = 0f
                                                 haptics.dragTick(heavy = false)
                                             }
@@ -1029,45 +1038,18 @@ private fun MultiTouchTrackpadSurface(
                 }
             }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 28.dp.toPx()
-            val dotColor = Color(0x1EFFFFFF)
-            var x = step
-            while (x < size.width) {
-                var y = step
-                while (y < size.height) {
-                    drawCircle(color = dotColor, radius = 1.5f, center = Offset(x, y))
-                    y += step
-                }
-                x += step
-            }
+        // Static dot grid drawn ONCE (never reads activePoints -> zero 120Hz redraw overhead!)
+        StaticTrackpadDotGrid(modifier = Modifier.fillMaxSize())
 
-            for (pt in activePoints) {
-                drawCircle(color = Color(0x3814B8A6), radius = 44f, center = pt)
-                drawCircle(
-                    color = Color(0xFF5EEAD4),
-                    radius = 28f,
-                    center = pt,
-                    style = Stroke(width = 3f)
-                )
-            }
+        // Lightweight touch-ring overlay (reads state only in draw phase — zero recomposition!)
+        TrackpadTouchOverlay(
+            activePointsProvider = { activePointsState.value },
+            holdCenterProvider = { holdCenterState.value },
+            holdProgressProvider = { holdProgressState.floatValue },
+            modifier = Modifier.fillMaxSize()
+        )
 
-            val ringCenter = holdCenter
-            if (ringCenter != null && holdProgress > 0f) {
-                val radius = 58f
-                drawArc(
-                    color = Color(0xFFFBBF24),
-                    startAngle = -90f,
-                    sweepAngle = 360f * holdProgress,
-                    useCenter = false,
-                    topLeft = Offset(ringCenter.x - radius, ringCenter.y - radius),
-                    size = Size(radius * 2f, radius * 2f),
-                    style = Stroke(width = 5f, cap = StrokeCap.Round)
-                )
-            }
-        }
-
-        if (activePoints.isEmpty()) {
+        if (!hasActiveTouch) {
             Surface(
                 color = Color(0x55081018),
                 shape = CircleShape,
@@ -1086,6 +1068,59 @@ private fun MultiTouchTrackpadSurface(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun StaticTrackpadDotGrid(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val step = 28.dp.toPx()
+        val dotColor = Color(0x1EFFFFFF)
+        var x = step
+        while (x < size.width) {
+            var y = step
+            while (y < size.height) {
+                drawCircle(color = dotColor, radius = 1.5f, center = Offset(x, y))
+                y += step
+            }
+            x += step
+        }
+    }
+}
+
+@Composable
+private fun TrackpadTouchOverlay(
+    activePointsProvider: () -> List<Offset>,
+    holdCenterProvider: () -> Offset?,
+    holdProgressProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val points = activePointsProvider()
+        for (pt in points) {
+            drawCircle(color = Color(0x3814B8A6), radius = 44f, center = pt)
+            drawCircle(
+                color = Color(0xFF5EEAD4),
+                radius = 28f,
+                center = pt,
+                style = Stroke(width = 3f)
+            )
+        }
+
+        val ringCenter = holdCenterProvider()
+        val progress = holdProgressProvider()
+        if (ringCenter != null && progress > 0f) {
+            val radius = 58f
+            drawArc(
+                color = Color(0xFFFBBF24),
+                startAngle = -90f,
+                sweepAngle = 360f * progress,
+                useCenter = false,
+                topLeft = Offset(ringCenter.x - radius, ringCenter.y - radius),
+                size = Size(radius * 2f, radius * 2f),
+                style = Stroke(width = 5f, cap = StrokeCap.Round)
+            )
         }
     }
 }

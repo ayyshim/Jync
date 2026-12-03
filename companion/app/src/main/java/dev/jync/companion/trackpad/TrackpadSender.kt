@@ -6,16 +6,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Off-UI-thread, delta-coalescing binary input sender for Android's wireless Mac Trackpad.
- * Coalesces rapid 120–240Hz pointer and scroll deltas cleanly into low-latency UDP packets
- * without ever blocking Compose's touch thread.
+ * Zero-delay, sub-pixel accurate, off-UI-thread binary input sender for Android's wireless Mac Trackpad.
+ * Accumulates fractional float deltas without rounding loss and flushes immediately over Direct LAN UDP.
  */
 object TrackpadSender {
     const val BUTTON_LEFT: Byte = 0
@@ -58,28 +55,33 @@ object TrackpadSender {
     const val KVK_W: Int = 13
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pendingMoveX = AtomicInteger(0)
-    private val pendingMoveY = AtomicInteger(0)
-    private val pendingScrollX = AtomicInteger(0)
-    private val pendingScrollY = AtomicInteger(0)
+    private val deltaLock = Any()
+    private var accumMoveX = 0f
+    private var accumMoveY = 0f
+    private var accumScrollX = 0f
+    private var accumScrollY = 0f
     private val wakeSignal = Channel<Unit>(capacity = Channel.CONFLATED)
 
     init {
-        // Coalesced background drain loop (~6ms max batching = ~160Hz buttery pointer updates)
+        // Immediate zero-delay background drain loop: sends as fast as UDP drains while coalescing bursts
         scope.launch {
             for (signal in wakeSignal) {
-                flushPendingDeltas()
-                delay(5L)
                 flushPendingDeltas()
             }
         }
     }
 
+    fun sendMouseMoveFloat(dx: Float, dy: Float) {
+        synchronized(deltaLock) {
+            accumMoveX += dx
+            accumMoveY += dy
+        }
+        wakeSignal.trySend(Unit)
+    }
+
     fun sendMouseMove(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
-        pendingMoveX.addAndGet(dx)
-        pendingMoveY.addAndGet(dy)
-        wakeSignal.trySend(Unit)
+        sendMouseMoveFloat(dx.toFloat(), dy.toFloat())
     }
 
     fun sendMouseButton(button: Byte, state: Byte) {
@@ -88,11 +90,17 @@ object TrackpadSender {
         MuxServer.send(WireProtocol.Channel.INPUT, WireProtocol.InputOpcode.MAC_MOUSE_BUTTON, payload)
     }
 
+    fun sendScrollFloat(dx: Float, dy: Float) {
+        synchronized(deltaLock) {
+            accumScrollX += dx
+            accumScrollY += dy
+        }
+        wakeSignal.trySend(Unit)
+    }
+
     fun sendScroll(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
-        pendingScrollX.addAndGet(dx)
-        pendingScrollY.addAndGet(dy)
-        wakeSignal.trySend(Unit)
+        sendScrollFloat(dx.toFloat(), dy.toFloat())
     }
 
     fun sendGesture(gestureCode: Byte) {
@@ -120,8 +128,22 @@ object TrackpadSender {
     }
 
     private fun flushPendingDeltas() {
-        val mx = pendingMoveX.getAndSet(0)
-        val my = pendingMoveY.getAndSet(0)
+        var mx = 0
+        var my = 0
+        var sx = 0
+        var sy = 0
+        synchronized(deltaLock) {
+            mx = accumMoveX.toInt()
+            my = accumMoveY.toInt()
+            accumMoveX -= mx.toFloat()
+            accumMoveY -= my.toFloat()
+
+            sx = accumScrollX.toInt()
+            sy = accumScrollY.toInt()
+            accumScrollX -= sx.toFloat()
+            accumScrollY -= sy.toFloat()
+        }
+
         if (mx != 0 || my != 0) {
             val clampedDx = mx.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             val clampedDy = my.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
@@ -132,8 +154,6 @@ object TrackpadSender {
             MuxServer.send(WireProtocol.Channel.INPUT, WireProtocol.InputOpcode.MAC_MOUSE_MOVE, payload)
         }
 
-        val sx = pendingScrollX.getAndSet(0)
-        val sy = pendingScrollY.getAndSet(0)
         if (sx != 0 || sy != 0) {
             val clampedDx = sx.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             val clampedDy = sy.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()

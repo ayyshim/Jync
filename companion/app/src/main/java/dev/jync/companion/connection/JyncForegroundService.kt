@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
@@ -85,6 +86,7 @@ class JyncForegroundService : LifecycleService() {
 
     private var mediaProjection: MediaProjection? = null
     private var screenWakeLock: PowerManager.WakeLock? = null
+    private var wifiLowLatencyLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -108,10 +110,12 @@ class JyncForegroundService : LifecycleService() {
         }
 
         MuxServer.onClientConnected = {
+            acquireWifiLowLatencyLock()
             sendHello()
             JyncAccessibilityService.instance?.broadcastCurrentForegroundApp()
         }
         MuxServer.onClientDisconnected = {
+            releaseWifiLowLatencyLock()
             // Pause frame transmission without destroying single-use MediaProjection.
             screenStreamer.pauseTransmission()
             _screenStreaming.value = false
@@ -163,6 +167,7 @@ class JyncForegroundService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        releaseWifiLowLatencyLock()
         releaseScreenWakeLock()
         screenStreamer.releaseAll()
         cameraStreamer.stop()
@@ -312,6 +317,35 @@ class JyncForegroundService : LifecycleService() {
             }
         } catch (_: Exception) {}
         screenWakeLock = null
+    }
+
+    private fun acquireWifiLowLatencyLock() {
+        try {
+            if (wifiLowLatencyLock?.isHeld == true) return
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wm.createWifiLock(mode, "Jync::LowLatencyWifi")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            wifiLowLatencyLock = lock
+            Log.i(TAG, "Acquired WIFI_MODE_FULL_LOW_LATENCY lock")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire Wi-Fi low-latency lock: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLowLatencyLock() {
+        try {
+            if (wifiLowLatencyLock?.isHeld == true) {
+                wifiLowLatencyLock?.release()
+            }
+        } catch (_: Exception) {}
+        wifiLowLatencyLock = null
     }
 
     private fun sendHello() {

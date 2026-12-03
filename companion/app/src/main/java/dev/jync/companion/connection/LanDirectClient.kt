@@ -262,8 +262,8 @@ object LanDirectClient {
                 _wsReady.value = true
                 Log.i(TAG, "Direct LAN WebSocket connected -> ws://$host:$port/ws/android")
 
+                val writeLock = Any()
                 writerJob = scope.launch {
-                    val writeLock = Any()
                     for (payload in wsSendChannel) {
                         try {
                             synchronized(writeLock) {
@@ -288,8 +288,10 @@ object LanDirectClient {
                                 MuxServer.dispatchInboundFrame(frame)
                             }
                         }
-                        0x9 -> { // Ping -> Pong
-                            wsSendChannel.trySend(data)
+                        0x9 -> { // Ping -> proper RFC 6455 Pong (0xA)
+                            synchronized(writeLock) {
+                                writeMaskedClientFrame(rawOut, 0xA, data)
+                            }
                         }
                         0x8 -> break // Close
                     }
