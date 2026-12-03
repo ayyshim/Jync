@@ -2,6 +2,11 @@ package dev.jync.companion.trackpad
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -10,11 +15,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,8 +39,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +59,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.jync.companion.connection.LanDirectClient
 import dev.jync.companion.connection.MuxServer
 import dev.jync.companion.deck.DeckApp
 import dev.jync.companion.deck.DeckEmptyState
@@ -100,12 +114,30 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     val haptics = remember(context) { TrackpadHaptics(context) }
 
     val isConnected by MuxServer.isConnected.collectAsState()
+    val lanRttMs by LanDirectClient.lanRttMs.collectAsState()
     val deckApps by DeckStore.apps.collectAsState()
+
+    val pingAccent by animateColorAsState(
+        targetValue = pingHealthColor(isConnected, lanRttMs),
+        animationSpec = tween(700),
+        label = "padPingAccent"
+    )
+    val pingSurfaceTop by animateColorAsState(
+        targetValue = pingHealthSurfaceTop(isConnected, lanRttMs),
+        animationSpec = tween(700),
+        label = "padSurfTop"
+    )
+    val pingSurfaceBottom by animateColorAsState(
+        targetValue = pingHealthSurfaceBottom(isConnected, lanRttMs),
+        animationSpec = tween(700),
+        label = "padSurfBottom"
+    )
 
     var inputText by remember { mutableStateOf("") }
     var lastGestureLabel by remember { mutableStateOf("1F Move/Drag · 2F Scroll/Pinch · Top Bar = Spaces") }
     var threeFingerMode by remember { mutableStateOf(ThreeFingerMode.OFF) }
     var showPortraitDeckOverlay by remember { mutableStateOf(false) }
+    var isDeckExpanded by rememberSaveable { mutableStateOf(false) }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
 
     fun setGestureLabelIfChanged(label: String) {
@@ -127,82 +159,142 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     }
 
     if (isLandscape) {
-        // Landscape Mode: Full-screen 70% Trackpad (no title, bigger Spaces strip!) + 30% 3-column Deck
+        // Landscape Mode: Smoothly toggles between 70% Trackpad / 30% Deck <-> 10% Strip / 90% Expanded Deck
+        val deckWeight by animateFloatAsState(
+            targetValue = if (isDeckExpanded) 0.90f else 0.30f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.84f),
+            label = "landscapeDeckWeight"
+        )
+        val padWeight = (1f - deckWeight).coerceAtLeast(0.10f)
+
         Row(
             modifier = modifier
                 .fillMaxSize()
                 .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(0.70f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Enlarged Top Spaces & Mission Control Gesture Strip taking the former title space
-                SpacesGestureStrip(
-                    haptics = haptics,
-                    heightDp = 52,
-                    statusBadge = lastGestureLabel,
-                    onGestureLabel = { lastGestureLabel = it }
-                )
-
-                Box(
+            if (isDeckExpanded) {
+                // Collapsed 10% Trackpad return strip — tap or swipe right to return to 70/30!
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .weight(padWeight)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Brush.verticalGradient(listOf(pingSurfaceTop, pingSurfaceBottom)))
+                        .border(1.dp, pingAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                        .clickable {
+                            haptics.click()
+                            isDeckExpanded = false
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { _, dragAmount ->
+                                if (dragAmount > 24f) {
+                                    haptics.gestureConfirm()
+                                    isDeckExpanded = false
+                                }
+                            }
+                        }
+                        .padding(vertical = 12.dp, horizontal = 4.dp)
                 ) {
-                    MultiTouchTrackpadSurface(
-                        threeFingerMode = threeFingerMode,
-                        enableHoldForDeck = false,
+                    Icon(
+                        imageVector = Icons.Rounded.TouchApp,
+                        contentDescription = "Back to Trackpad",
+                        tint = pingAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Collapse Deck to 30%",
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "70%",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                // 70% Trackpad side (no title, bigger Spaces strip, ping-health animated surface)
+                Column(
+                    modifier = Modifier
+                        .weight(padWeight)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SpacesGestureStrip(
                         haptics = haptics,
-                        onGestureLabel = ::setGestureLabelIfChanged,
-                        onHoldForDeckTriggered = {},
-                        modifier = Modifier.fillMaxSize()
+                        heightDp = 52,
+                        accentColor = pingAccent,
+                        statusBadge = lastGestureLabel,
+                        pingLabel = pingStatusLabel(isConnected, lanRttMs),
+                        onGestureLabel = ::setGestureLabelIfChanged
                     )
 
-                    // Unobtrusive bottom-right quick click/mode pills inside the pad corner
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
+                            .fillMaxWidth()
+                            .weight(1f)
                     ) {
-                        GlassActionPill(
-                            label = threeFingerMode.label,
-                            selected = threeFingerMode != ThreeFingerMode.OFF,
-                            onClick = ::cycleThreeFingerMode
+                        MultiTouchTrackpadSurface(
+                            threeFingerMode = threeFingerMode,
+                            enableHoldForDeck = false,
+                            haptics = haptics,
+                            accentColor = pingAccent,
+                            surfaceTop = pingSurfaceTop,
+                            surfaceBottom = pingSurfaceBottom,
+                            onGestureLabel = ::setGestureLabelIfChanged,
+                            onHoldForDeckTriggered = {},
+                            modifier = Modifier.fillMaxSize()
                         )
-                        GlassActionPill(
-                            label = "Left",
-                            onClick = {
-                                haptics.click()
-                                TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_CLICK)
-                                lastGestureLabel = "Left Click"
-                            }
-                        )
-                        GlassActionPill(
-                            label = "Right",
-                            onClick = {
-                                haptics.click()
-                                TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_RIGHT, TrackpadSender.STATE_CLICK)
-                                lastGestureLabel = "Right Click"
-                            }
-                        )
+
+                        // Unobtrusive bottom-right quick click/mode pills inside the pad corner
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
+                        ) {
+                            GlassActionPill(
+                                label = threeFingerMode.label,
+                                selected = threeFingerMode != ThreeFingerMode.OFF,
+                                onClick = ::cycleThreeFingerMode
+                            )
+                            GlassActionPill(
+                                label = "Left",
+                                onClick = {
+                                    haptics.click()
+                                    TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_LEFT, TrackpadSender.STATE_CLICK)
+                                    setGestureLabelIfChanged("Left Click")
+                                }
+                            )
+                            GlassActionPill(
+                                label = "Right",
+                                onClick = {
+                                    haptics.click()
+                                    TrackpadSender.sendMouseButton(TrackpadSender.BUTTON_RIGHT, TrackpadSender.STATE_CLICK)
+                                    setGestureLabelIfChanged("Right Click")
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            // 30% Right-Hand Scrollable 3-Per-Row Smart Deck Rail
+            // Expandable 30% <-> 90% Right-Hand Scrollable Smart Deck Rail
             Column(
                 modifier = Modifier
-                    .weight(0.30f)
+                    .weight(deckWeight)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color.White.copy(alpha = 0.06f))
                     .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = if (isDeckExpanded) 14.dp else 8.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -210,13 +302,39 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Deck",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    DeckStateLegend(compact = true)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Expand/Collapse 90% <-> 30% button (also swipe left on header to expand!)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                                .clickable {
+                                    haptics.gestureConfirm()
+                                    isDeckExpanded = !isDeckExpanded
+                                }
+                        ) {
+                            Icon(
+                                imageVector = if (isDeckExpanded) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                contentDescription = if (isDeckExpanded) "Shrink Deck to 30%" else "Expand Deck to 90%",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isDeckExpanded) "Mac Deck · 90%" else "Deck",
+                            color = Color.White,
+                            fontSize = if (isDeckExpanded) 15.sp else 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    DeckStateLegend(compact = !isDeckExpanded)
                 }
 
                 if (deckApps.isEmpty()) {
@@ -224,7 +342,8 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 } else {
                     DeckIconGrid(
                         apps = deckApps,
-                        compact = true,
+                        compact = !isDeckExpanded,
+                        columns = if (isDeckExpanded) 6 else 3,
                         haptics = haptics,
                         onSmartTap = { app ->
                             lastGestureLabel = DeckStore.performSmartTap(app)
@@ -267,8 +386,8 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                         letterSpacing = (-0.4).sp
                     )
                     Text(
-                        text = lastGestureLabel,
-                        color = Color(0xFF5EEAD4),
+                        text = "${pingStatusLabel(isConnected, lanRttMs)} · $lastGestureLabel",
+                        color = pingAccent,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -295,8 +414,10 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             SpacesGestureStrip(
                 haptics = haptics,
                 heightDp = 40,
+                accentColor = pingAccent,
                 statusBadge = null,
-                onGestureLabel = { lastGestureLabel = it }
+                pingLabel = pingStatusLabel(isConnected, lanRttMs),
+                onGestureLabel = ::setGestureLabelIfChanged
             )
 
             // Trackpad + Press-and-Hold Frosted Deck Overlay
@@ -309,6 +430,9 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                     threeFingerMode = threeFingerMode,
                     enableHoldForDeck = !showPortraitDeckOverlay,
                     haptics = haptics,
+                    accentColor = pingAccent,
+                    surfaceTop = pingSurfaceTop,
+                    surfaceBottom = pingSurfaceBottom,
                     onGestureLabel = ::setGestureLabelIfChanged,
                     onHoldForDeckTriggered = {
                         showPortraitDeckOverlay = true
@@ -556,7 +680,9 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
 private fun SpacesGestureStrip(
     haptics: TrackpadHaptics,
     heightDp: Int,
+    accentColor: Color,
     statusBadge: String?,
+    pingLabel: String,
     onGestureLabel: (String) -> Unit
 ) {
     Box(
@@ -567,10 +693,14 @@ private fun SpacesGestureStrip(
             .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.horizontalGradient(
-                    listOf(Color(0x1E14B8A6), Color(0x1838BDF8), Color(0x1E14B8A6))
+                    listOf(
+                        accentColor.copy(alpha = 0.16f),
+                        accentColor.copy(alpha = 0.10f),
+                        accentColor.copy(alpha = 0.16f)
+                    )
                 )
             )
-            .border(1.dp, Color(0x405EEAD4), RoundedCornerShape(16.dp))
+            .border(1.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
             .systemGestureExclusion()
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -643,7 +773,7 @@ private fun SpacesGestureStrip(
                 Icon(
                     imageVector = Icons.Rounded.Swipe,
                     contentDescription = null,
-                    tint = Color(0xFF5EEAD4),
+                    tint = accentColor,
                     modifier = Modifier.size(if (heightDp >= 48) 17.dp else 15.dp)
                 )
                 Text(
@@ -656,8 +786,8 @@ private fun SpacesGestureStrip(
             }
             if (!statusBadge.isNullOrBlank() && heightDp >= 48) {
                 Text(
-                    text = statusBadge,
-                    color = Color(0xFF5EEAD4).copy(alpha = 0.85f),
+                    text = "$pingLabel  ·  $statusBadge",
+                    color = accentColor.copy(alpha = 0.90f),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -673,6 +803,9 @@ private fun MultiTouchTrackpadSurface(
     threeFingerMode: ThreeFingerMode,
     enableHoldForDeck: Boolean,
     haptics: TrackpadHaptics,
+    accentColor: Color,
+    surfaceTop: Color,
+    surfaceBottom: Color,
     onGestureLabel: (String) -> Unit,
     onHoldForDeckTriggered: () -> Unit,
     modifier: Modifier = Modifier
@@ -688,10 +821,10 @@ private fun MultiTouchTrackpadSurface(
             .clip(RoundedCornerShape(24.dp))
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0x2210B981), Color(0x2806191D))
+                    listOf(surfaceTop, surfaceBottom)
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+            .border(1.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
             .systemGestureExclusion()
             .pointerInput(threeFingerMode, enableHoldForDeck) {
                 awaitPointerEventScope {
@@ -1046,6 +1179,7 @@ private fun MultiTouchTrackpadSurface(
             activePointsProvider = { activePointsState.value },
             holdCenterProvider = { holdCenterState.value },
             holdProgressProvider = { holdProgressState.floatValue },
+            ringColor = accentColor,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -1094,14 +1228,15 @@ private fun TrackpadTouchOverlay(
     activePointsProvider: () -> List<Offset>,
     holdCenterProvider: () -> Offset?,
     holdProgressProvider: () -> Float,
+    ringColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
         val points = activePointsProvider()
         for (pt in points) {
-            drawCircle(color = Color(0x3814B8A6), radius = 44f, center = pt)
+            drawCircle(color = ringColor.copy(alpha = 0.24f), radius = 44f, center = pt)
             drawCircle(
-                color = Color(0xFF5EEAD4),
+                color = ringColor,
                 radius = 28f,
                 center = pt,
                 style = Stroke(width = 3f)
@@ -1123,6 +1258,36 @@ private fun TrackpadTouchOverlay(
             )
         }
     }
+}
+
+private fun pingHealthColor(isConnected: Boolean, rttMs: Long): Color = when {
+    !isConnected -> Color(0xFF94A3B8)               // Disconnected: Slate
+    rttMs in 0..25 -> Color(0xFF34D399)             // Excellent: Emerald
+    rttMs in 26..75 || rttMs < 0 -> Color(0xFF38BDF8) // Good: Cyan
+    rttMs in 76..180 -> Color(0xFFFBBF24)           // Fair: Amber
+    else -> Color(0xFFFB7185)                       // Poor: Coral-Rose
+}
+
+private fun pingHealthSurfaceTop(isConnected: Boolean, rttMs: Long): Color = when {
+    !isConnected -> Color(0x2864748B)
+    rttMs in 0..25 -> Color(0x2C10B981)
+    rttMs in 26..75 || rttMs < 0 -> Color(0x2A38BDF8)
+    rttMs in 76..180 -> Color(0x2EF59E0B)
+    else -> Color(0x30F43F5E)
+}
+
+private fun pingHealthSurfaceBottom(isConnected: Boolean, rttMs: Long): Color = when {
+    !isConnected -> Color(0x3012101F)
+    rttMs in 0..25 -> Color(0x2C061E1B)
+    rttMs in 26..75 || rttMs < 0 -> Color(0x2C071A29)
+    rttMs in 76..180 -> Color(0x2C1E150A)
+    else -> Color(0x2E240B14)
+}
+
+private fun pingStatusLabel(isConnected: Boolean, rttMs: Long): String = when {
+    !isConnected -> "Offline"
+    rttMs >= 0 -> "${rttMs} ms"
+    else -> "ADB Tunnel"
 }
 
 @Composable

@@ -143,6 +143,10 @@ private val JyncDarkColors = darkColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_SECURE
+        )
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -214,10 +218,12 @@ private fun JyncCompanionApp() {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // CleanMyMac-inspired shifting luminous ambient gradient + Wing-Zoom backdrop
+        // CleanMyMac-inspired shifting luminous ambient gradient + Wing-Zoom + Ping-Health backdrop
         LuminousCompanionBackdrop(
             tab = selectedTab,
-            wingPhase = wingPhase
+            wingPhase = wingPhase,
+            isConnected = isConnected,
+            rttMs = lanRttMs
         )
 
         if (isLandscape) {
@@ -316,30 +322,54 @@ private fun TabStageContent(
 @Composable
 private fun LuminousCompanionBackdrop(
     tab: CompanionTab,
-    wingPhase: WingZoomPhase
+    wingPhase: WingZoomPhase,
+    isConnected: Boolean,
+    rttMs: Long
 ) {
+    val padTop = when {
+        !isConnected -> Color(0xFF1A1429)
+        rttMs in 0..25 -> Color(0xFF072E2A)   // Excellent: Emerald-Teal
+        rttMs in 26..75 || rttMs < 0 -> Color(0xFF082538) // Good: Cyan-Sky
+        rttMs in 76..180 -> Color(0xFF2F200A) // Fair: Amber-Gold
+        else -> Color(0xFF36111B)             // High ping: Coral-Rose
+    }
+    val padMid = when {
+        !isConnected -> Color(0xFF12101F)
+        rttMs in 0..25 -> Color(0xFF0B2026)
+        rttMs in 26..75 || rttMs < 0 -> Color(0xFF0B1A2A)
+        rttMs in 76..180 -> Color(0xFF1D160F)
+        else -> Color(0xFF210F18)
+    }
+    val padGlow = when {
+        !isConnected -> Color(0xFF94A3B8)
+        rttMs in 0..25 -> Color(0xFF10B981)
+        rttMs in 26..75 || rttMs < 0 -> Color(0xFF38BDF8)
+        rttMs in 76..180 -> Color(0xFFF59E0B)
+        else -> Color(0xFFF43F5E)
+    }
+
     val targetTop = when (tab) {
         CompanionTab.STATUS -> if (wingPhase == WingZoomPhase.RIGHT) Color(0xFF0A2B36) else Color(0xFF28113E)
         CompanionTab.DECK -> Color(0xFF28163A)
         CompanionTab.CAMERA -> Color(0xFF36132E)
-        CompanionTab.PAD -> Color(0xFF092B2E)
+        CompanionTab.PAD -> padTop
     }
     val targetMid = when (tab) {
         CompanionTab.STATUS -> if (wingPhase == WingZoomPhase.RIGHT) Color(0xFF0B1E2B) else Color(0xFF16112E)
         CompanionTab.DECK -> Color(0xFF16122B)
         CompanionTab.CAMERA -> Color(0xFF1F1129)
-        CompanionTab.PAD -> Color(0xFF0E1F28)
+        CompanionTab.PAD -> padMid
     }
     val targetGlow = when (tab) {
         CompanionTab.STATUS -> if (wingPhase == WingZoomPhase.RIGHT) Color(0xFF22D3EE) else Color(0xFFC084FC)
         CompanionTab.DECK -> Color(0xFFFBBF24)
         CompanionTab.CAMERA -> Color(0xFFFB7185)
-        CompanionTab.PAD -> Color(0xFF2DD4BF)
+        CompanionTab.PAD -> padGlow
     }
 
-    val topColor by animateColorAsState(targetTop, animationSpec = tween(550), label = "bgTop")
-    val midColor by animateColorAsState(targetMid, animationSpec = tween(550), label = "bgMid")
-    val glowColor by animateColorAsState(targetGlow, animationSpec = tween(550), label = "bgGlow")
+    val topColor by animateColorAsState(targetTop, animationSpec = tween(700), label = "bgTop")
+    val midColor by animateColorAsState(targetMid, animationSpec = tween(700), label = "bgMid")
+    val glowColor by animateColorAsState(targetGlow, animationSpec = tween(700), label = "bgGlow")
 
     val wingScale by animateFloatAsState(
         targetValue = if (wingPhase == WingZoomPhase.MID) 1.05f else 2.45f,

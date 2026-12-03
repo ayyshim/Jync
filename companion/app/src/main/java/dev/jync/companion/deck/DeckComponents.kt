@@ -241,14 +241,15 @@ fun DeckIconGrid(
     onSwipeDown: (DeckApp) -> Unit,
     onSwipeUp: (DeckApp) -> Unit,
     onLongPress: (DeckApp) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    columns: Int = 3
 ) {
     val greyscaleFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
+        columns = GridCells.Fixed(columns),
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(vertical = if (compact) 4.dp else 6.dp),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
