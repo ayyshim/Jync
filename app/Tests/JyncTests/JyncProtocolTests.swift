@@ -119,6 +119,16 @@ final class JyncProtocolTests: XCTestCase {
         XCTAssertEqual(MacGestureKind(rawValue: 0x0A), .navForward)
         XCTAssertEqual(InputOpcode.macGesture.rawValue, 0x15)
 
+        let win = DeckWindowItem(
+            windowId: 901,
+            pid: 4242,
+            title: "GitHub — jync",
+            isFocused: true,
+            isMinimized: false,
+            isFullscreen: true,
+            displayIndex: 2,
+            isOnOtherSpace: false
+        )
         let item = DeckAppItem(
             bundleId: "com.apple.Safari",
             name: "Safari",
@@ -129,6 +139,7 @@ final class JyncProtocolTests: XCTestCase {
             displayIndex: 2,
             displayCount: 2,
             isOnOtherSpace: false,
+            windows: [win],
             iconPngBase64: nil
         )
         let state = DeckStateMessage(apps: [item])
@@ -139,12 +150,22 @@ final class JyncProtocolTests: XCTestCase {
         XCTAssertTrue(decodedState.apps[0].isFullscreen)
         XCTAssertEqual(decodedState.apps[0].displayIndex, 2)
         XCTAssertEqual(decodedState.apps[0].displayCount, 2)
+        XCTAssertEqual(decodedState.apps[0].windows?.first?.windowId, 901)
+        XCTAssertEqual(decodedState.apps[0].windows?.first?.title, "GitHub — jync")
 
-        let action = DeckActionRequest(bundleId: "com.apple.Safari", action: .smartTap)
+        let action = DeckActionRequest(
+            bundleId: "com.apple.Safari",
+            action: .smartTap,
+            windowId: 901,
+            pid: 4242,
+            windowTitle: "GitHub — jync"
+        )
         let encodedAction = try JSONEncoder().encode(action)
         let decodedAction = try JSONDecoder().decode(DeckActionRequest.self, from: encodedAction)
         XCTAssertEqual(decodedAction.action, .smartTap)
+        XCTAssertEqual(decodedAction.windowId, 901)
         XCTAssertEqual(DeckActionKind.moveToNextDisplay.rawValue, "moveToNextDisplay")
+        XCTAssertEqual(DeckActionKind.closeWindow.rawValue, "closeWindow")
         XCTAssertEqual(ControlOpcode.deckState.rawValue, 0x40)
         XCTAssertEqual(ControlOpcode.deckAction.rawValue, 0x41)
 

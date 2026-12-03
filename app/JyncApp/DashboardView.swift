@@ -1072,6 +1072,16 @@ private struct DeckStageView: View {
                                                 .background(Color.white.opacity(0.12))
                                                 .clipShape(Capsule())
                                         }
+
+                                        if let wins = item.windows, wins.count > 1 {
+                                            Text("\(wins.count) windows")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundColor(.white.opacity(0.75))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(Color.white.opacity(0.10))
+                                                .clipShape(Capsule())
+                                        }
                                     }
                                 }
                                 Text(app.bundleId)

@@ -1053,8 +1053,11 @@ func (h *Hub) handleDeckAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		BundleID string `json:"bundleId"`
-		Action   string `json:"action"`
+		BundleID    string `json:"bundleId"`
+		Action      string `json:"action"`
+		WindowID    uint32 `json:"windowId,omitempty"`
+		PID         int32  `json:"pid,omitempty"`
+		WindowTitle string `json:"windowTitle,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BundleID == "" || req.Action == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bundleId and action required"})

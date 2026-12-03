@@ -244,6 +244,38 @@ public struct ClipboardSyncMessage: Codable, Equatable, Sendable {
 
 // MARK: - Mac Deck Messages (JSON)
 
+public struct DeckWindowItem: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: UInt32 { windowId }
+    public let windowId: UInt32
+    public let pid: Int32
+    public let title: String
+    public let isFocused: Bool
+    public let isMinimized: Bool
+    public let isFullscreen: Bool
+    public let displayIndex: Int?
+    public let isOnOtherSpace: Bool
+
+    public init(
+        windowId: UInt32,
+        pid: Int32,
+        title: String,
+        isFocused: Bool = false,
+        isMinimized: Bool = false,
+        isFullscreen: Bool = false,
+        displayIndex: Int? = nil,
+        isOnOtherSpace: Bool = false
+    ) {
+        self.windowId = windowId
+        self.pid = pid
+        self.title = title
+        self.isFocused = isFocused
+        self.isMinimized = isMinimized
+        self.isFullscreen = isFullscreen
+        self.displayIndex = displayIndex
+        self.isOnOtherSpace = isOnOtherSpace
+    }
+}
+
 public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable {
     public var id: String { bundleId }
     public let bundleId: String
@@ -255,6 +287,7 @@ public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable 
     public let displayIndex: Int?
     public let displayCount: Int?
     public let isOnOtherSpace: Bool?
+    public let windows: [DeckWindowItem]?
     public let iconPngBase64: String?
 
     public init(
@@ -267,6 +300,7 @@ public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable 
         displayIndex: Int? = nil,
         displayCount: Int? = nil,
         isOnOtherSpace: Bool? = nil,
+        windows: [DeckWindowItem]? = nil,
         iconPngBase64: String? = nil
     ) {
         self.bundleId = bundleId
@@ -278,6 +312,7 @@ public struct DeckAppItem: Codable, Equatable, Identifiable, Hashable, Sendable 
         self.displayIndex = displayIndex
         self.displayCount = displayCount
         self.isOnOtherSpace = isOnOtherSpace
+        self.windows = windows
         self.iconPngBase64 = iconPngBase64
     }
 }
@@ -298,16 +333,29 @@ public enum DeckActionKind: String, Codable, Equatable, Sendable {
     case maximize
     case toggleFullscreen
     case moveToNextDisplay
+    case closeWindow
     case quit
 }
 
 public struct DeckActionRequest: Codable, Equatable, Sendable {
     public let bundleId: String
     public let action: DeckActionKind
+    public let windowId: UInt32?
+    public let pid: Int32?
+    public let windowTitle: String?
 
-    public init(bundleId: String, action: DeckActionKind) {
+    public init(
+        bundleId: String,
+        action: DeckActionKind,
+        windowId: UInt32? = nil,
+        pid: Int32? = nil,
+        windowTitle: String? = nil
+    ) {
         self.bundleId = bundleId
         self.action = action
+        self.windowId = windowId
+        self.pid = pid
+        self.windowTitle = windowTitle
     }
 }
 
