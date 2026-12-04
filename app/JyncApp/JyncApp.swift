@@ -74,8 +74,13 @@ struct JyncApp: App {
 
 private struct JyncMenuBarIcon: View {
     @ObservedObject var macDisplay: MacDisplayStreamer
+    private static let butterflyTemplate = JyncButterflyLogo.renderMenuBarTemplateImage(size: 18)
 
     var body: some View {
-        Image(systemName: macDisplay.isStreaming ? "display.2" : "sparkles")
+        if macDisplay.isStreaming {
+            Image(systemName: "display.2")
+        } else {
+            Image(nsImage: Self.butterflyTemplate)
+        }
     }
 }

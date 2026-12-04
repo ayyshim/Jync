@@ -19,12 +19,16 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/JyncApp"
 
+if [ -f "$SCRIPT_DIR/../assets/AppIcon.icns" ]; then
+    cp "$SCRIPT_DIR/../assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
+
 if command -v go >/dev/null 2>&1 && [ -d "$SCRIPT_DIR/../server" ]; then
     echo "Building Go jyncd daemon..."
     (cd "$SCRIPT_DIR/../server" && go build -buildvcs=false -o "$APP_DIR/Contents/Resources/jyncd" ./cmd/jyncd)
 fi
 
-cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -35,6 +39,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>Jync</string>
     <key>CFBundleExecutable</key>
     <string>JyncApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.jync.macos.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -44,7 +50,7 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${JYNC_VERSION:-0.1.0}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>

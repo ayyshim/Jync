@@ -91,4 +91,57 @@ struct JyncButterflyLogo: View {
         renderer.scale = 2.0
         return renderer.nsImage
     }
+
+    /// Renders a crisp 18×18pt monochrome template Butterfly for the macOS menu bar / status bar.
+    static func renderMenuBarTemplateImage(size: CGFloat = 18) -> NSImage {
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.saveGState()
+            ctx.scaleBy(x: rect.width / 512.0, y: rect.height / 512.0)
+
+            let color = NSColor.black.cgColor
+            let lu = CGMutablePath()
+            lu.move(to: CGPoint(x: 244, y: 244))
+            lu.addCurve(to: CGPoint(x: 100, y: 120), control1: CGPoint(x: 214, y: 158), control2: CGPoint(x: 152, y: 108))
+            lu.addCurve(to: CGPoint(x: 106, y: 244), control1: CGPoint(x: 66, y: 132), control2: CGPoint(x: 70, y: 198))
+            lu.addCurve(to: CGPoint(x: 244, y: 266), control1: CGPoint(x: 136, y: 280), control2: CGPoint(x: 192, y: 282))
+            lu.closeSubpath()
+
+            let ll = CGMutablePath()
+            ll.move(to: CGPoint(x: 244, y: 280))
+            ll.addCurve(to: CGPoint(x: 126, y: 354), control1: CGPoint(x: 194, y: 284), control2: CGPoint(x: 134, y: 304))
+            ll.addCurve(to: CGPoint(x: 188, y: 386), control1: CGPoint(x: 122, y: 388), control2: CGPoint(x: 156, y: 404))
+            ll.addCurve(to: CGPoint(x: 244, y: 290), control1: CGPoint(x: 216, y: 368), control2: CGPoint(x: 236, y: 326))
+            ll.closeSubpath()
+
+            let ru = CGMutablePath()
+            ru.move(to: CGPoint(x: 268, y: 244))
+            ru.addCurve(to: CGPoint(x: 412, y: 120), control1: CGPoint(x: 298, y: 158), control2: CGPoint(x: 360, y: 108))
+            ru.addCurve(to: CGPoint(x: 406, y: 244), control1: CGPoint(x: 446, y: 132), control2: CGPoint(x: 442, y: 198))
+            ru.addCurve(to: CGPoint(x: 268, y: 266), control1: CGPoint(x: 376, y: 280), control2: CGPoint(x: 320, y: 282))
+            ru.closeSubpath()
+
+            let rl = CGMutablePath()
+            rl.move(to: CGPoint(x: 268, y: 280))
+            rl.addCurve(to: CGPoint(x: 386, y: 354), control1: CGPoint(x: 318, y: 284), control2: CGPoint(x: 378, y: 304))
+            rl.addCurve(to: CGPoint(x: 324, y: 386), control1: CGPoint(x: 390, y: 388), control2: CGPoint(x: 356, y: 404))
+            rl.addCurve(to: CGPoint(x: 268, y: 290), control1: CGPoint(x: 296, y: 368), control2: CGPoint(x: 276, y: 326))
+            rl.closeSubpath()
+
+            ctx.setFillColor(color)
+            ctx.addPath(lu)
+            ctx.addPath(ru)
+            ctx.fillPath()
+
+            ctx.setAlpha(0.75)
+            ctx.addPath(ll)
+            ctx.addPath(rl)
+            ctx.fillPath()
+
+            ctx.restoreGState()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
 }
