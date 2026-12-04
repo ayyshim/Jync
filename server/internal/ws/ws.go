@@ -68,6 +68,8 @@ func Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetKeepAlive(true)
 		_ = tc.SetKeepAlivePeriod(15 * time.Second)
+		// Keep TCP send buffer modest to avoid kernel bufferbloat lag spikes on Wi-Fi video streams
+		_ = tc.SetWriteBuffer(128 * 1024)
 	}
 
 	sum := sha1.Sum([]byte(key + wsGUID))

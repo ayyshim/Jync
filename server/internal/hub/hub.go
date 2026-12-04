@@ -417,7 +417,7 @@ func (h *Hub) handleAndroidWS(w http.ResponseWriter, r *http.Request) {
 	h.closeLanWSConn()
 	ctx, cancel := context.WithCancel(context.Background())
 	sendCh := make(chan []byte, 128)
-	vidCh := make(chan []byte, 4) // droppable Mac->Android video queue so control/Deck never lag
+	vidCh := make(chan []byte, 2) // ultra-tight Mac->Android video queue (max 1 config + 1 frame) to prevent latency buildup
 	h.lanWSMu.Lock()
 	h.lanWSConn = conn
 	h.lanWSSend = sendCh
