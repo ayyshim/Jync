@@ -21,6 +21,8 @@ import dev.jync.companion.camera.ContinuityCameraState
 import dev.jync.companion.camera.ContinuityCameraStreamer
 import dev.jync.companion.deck.DeckStore
 import dev.jync.companion.input.JyncAccessibilityService
+import dev.jync.companion.monitor.MacDisplayDecoder
+import dev.jync.companion.monitor.MacDisplayStore
 import dev.jync.companion.notifications.JyncNotificationListenerService
 import dev.jync.companion.streaming.AppCatalogProvider
 import dev.jync.companion.streaming.ScreenStreamer
@@ -122,6 +124,7 @@ class JyncForegroundService : LifecycleService() {
             releaseScreenWakeLock()
             cameraStreamer.stop()
             DeckStore.markAllDisconnected()
+            MacDisplayStore.markDisconnected()
         }
 
         MuxServer.registerHandler(WireProtocol.Channel.CONTROL) { frame ->
@@ -132,6 +135,9 @@ class JyncForegroundService : LifecycleService() {
         }
         MuxServer.registerHandler(WireProtocol.Channel.INPUT) { frame ->
             JyncAccessibilityService.instance?.handleInputFrame(frame)
+        }
+        MuxServer.registerHandler(WireProtocol.Channel.MAC_DISPLAY_VIDEO) { frame ->
+            MacDisplayDecoder.handleVideoFrame(frame)
         }
 
         MuxServer.start()
@@ -288,6 +294,9 @@ class JyncForegroundService : LifecycleService() {
             }
             WireProtocol.ControlOpcode.DECK_STATE -> {
                 DeckStore.updateFromJson(json)
+            }
+            WireProtocol.ControlOpcode.MAC_DISPLAY_STATE -> {
+                MacDisplayStore.updateFromJson(json)
             }
         }
     }

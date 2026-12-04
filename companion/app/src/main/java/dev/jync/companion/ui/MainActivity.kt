@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
@@ -108,6 +109,8 @@ import dev.jync.companion.connection.LanDirectClient
 import dev.jync.companion.connection.MuxServer
 import dev.jync.companion.deck.DeckTabScreen
 import dev.jync.companion.input.JyncAccessibilityService
+import dev.jync.companion.monitor.MacDisplayStore
+import dev.jync.companion.monitor.MacMonitorScreen
 import dev.jync.companion.notifications.JyncNotificationListenerService
 import dev.jync.companion.trackpad.MacTrackpadScreen
 import kotlinx.coroutines.delay
@@ -125,8 +128,9 @@ private enum class CompanionTab(
 ) {
     STATUS(0, "Status", Icons.Rounded.Devices),
     DECK(1, "Deck", Icons.Rounded.GridView),
-    CAMERA(2, "Camera", Icons.Rounded.Videocam),
-    PAD(3, "Pad", Icons.Rounded.TouchApp)
+    MONITOR(2, "Monitor", Icons.Rounded.DesktopWindows),
+    CAMERA(3, "Camera", Icons.Rounded.Videocam),
+    PAD(4, "Pad", Icons.Rounded.TouchApp)
 }
 
 private val JyncDarkColors = darkColorScheme(
@@ -193,6 +197,7 @@ private fun JyncCompanionApp() {
     val screenConsent by JyncForegroundService.screenConsentGranted.collectAsState()
     val screenStreaming by JyncForegroundService.screenStreaming.collectAsState()
     val cameraState by JyncForegroundService.cameraState.collectAsState()
+    val macDisplayState by MacDisplayStore.state.collectAsState()
     val lanUdpReady by LanDirectClient.udpReady.collectAsState()
     val lanRttMs by LanDirectClient.lanRttMs.collectAsState()
 
@@ -229,9 +234,14 @@ private fun JyncCompanionApp() {
         if (isLandscape) {
             if (selectedTab == CompanionTab.PAD) {
                 // Landscape Trackpad: 100% edge-to-edge (no side rail, no wasted cutout padding;
-                // battery health indicator uses the cutout strip cleanly above/below the camera hole)
+                // safe-area utility strip uses the cutout edge cleanly above/below the camera hole)
                 Box(modifier = Modifier.fillMaxSize()) {
                     MacTrackpadScreen()
+                }
+            } else if (selectedTab == CompanionTab.MONITOR && macDisplayState.active) {
+                // Active Mac Monitor in landscape: 100% edge-to-edge full-screen display!
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MacMonitorScreen()
                 }
             } else {
                 // Other Landscape tabs keep the slim frosted left rail
@@ -309,6 +319,7 @@ private fun TabStageContent(
             lanRttMs = lanRttMs
         )
         CompanionTab.DECK -> DeckTabScreen(isConnected = isConnected)
+        CompanionTab.MONITOR -> MacMonitorScreen()
         CompanionTab.CAMERA -> ContinuityCameraStudioView(cameraState = cameraState)
         CompanionTab.PAD -> MacTrackpadScreen()
     }
@@ -348,18 +359,21 @@ private fun LuminousCompanionBackdrop(
     val targetTop = when (tab) {
         CompanionTab.STATUS -> if (wingPhase == WingZoomPhase.RIGHT) Color(0xFF0A2B36) else Color(0xFF28113E)
         CompanionTab.DECK -> Color(0xFF28163A)
+        CompanionTab.MONITOR -> Color(0xFF0F1B3A)
         CompanionTab.CAMERA -> Color(0xFF36132E)
         CompanionTab.PAD -> padTop
     }
     val targetMid = when (tab) {
         CompanionTab.STATUS -> if (wingPhase == WingZoomPhase.RIGHT) Color(0xFF0B1E2B) else Color(0xFF16112E)
         CompanionTab.DECK -> Color(0xFF16122B)
+        CompanionTab.MONITOR -> Color(0xFF0D1429)
         CompanionTab.CAMERA -> Color(0xFF1F1129)
         CompanionTab.PAD -> padMid
     }
     val targetGlow = when (tab) {
         CompanionTab.STATUS -> if (wingPhase == WingZoomPhase.RIGHT) Color(0xFF22D3EE) else Color(0xFFC084FC)
         CompanionTab.DECK -> Color(0xFFFBBF24)
+        CompanionTab.MONITOR -> Color(0xFF38BDF8)
         CompanionTab.CAMERA -> Color(0xFFFB7185)
         CompanionTab.PAD -> padGlow
     }

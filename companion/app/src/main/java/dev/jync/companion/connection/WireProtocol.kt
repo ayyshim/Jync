@@ -26,6 +26,7 @@ object WireProtocol {
         const val CAMERA_VIDEO: Byte = 0x03
         const val NOTIFICATIONS: Byte = 0x04
         const val INPUT: Byte = 0x05
+        const val MAC_DISPLAY_VIDEO: Byte = 0x06
     }
 
     object ControlOpcode {
@@ -47,6 +48,10 @@ object WireProtocol {
         const val CLIPBOARD_SYNC: Byte = 0x30
         const val DECK_STATE: Byte = 0x40
         const val DECK_ACTION: Byte = 0x41
+        const val MAC_DISPLAY_START: Byte = 0x50
+        const val MAC_DISPLAY_STOP: Byte = 0x51
+        const val MAC_DISPLAY_STATE: Byte = 0x52
+        const val MAC_DISPLAY_KEYFRAME: Byte = 0x53
     }
 
     object VideoOpcode {
@@ -76,6 +81,7 @@ object WireProtocol {
         const val MAC_KEY_EVENT: Byte = 0x13
         const val MAC_TEXT_INPUT: Byte = 0x14
         const val MAC_GESTURE: Byte = 0x15
+        const val MAC_DISPLAY_TOUCH: Byte = 0x16
     }
 }
 
