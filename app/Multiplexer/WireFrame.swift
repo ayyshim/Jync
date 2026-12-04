@@ -7,6 +7,7 @@ public enum ChannelID: UInt8, Sendable, CaseIterable {
     case cameraVideo = 0x03
     case notifications = 0x04
     case input = 0x05
+    case macDisplayVideo = 0x06
 }
 
 /// Errors produced while parsing framed packets from a byte stream.

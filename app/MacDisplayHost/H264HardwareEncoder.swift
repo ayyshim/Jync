@@ -1,0 +1,211 @@
+import Foundation
+import CoreMedia
+import CoreVideo
+import VideoToolbox
+
+/// Hardware-accelerated Apple Silicon / VideoToolbox low-latency H.264 encoder
+/// producing Annex-B (`0x00 0x00 0x00 0x01`) NAL units ready for Jync's wire protocol.
+final class H264HardwareEncoder: @unchecked Sendable {
+    typealias OutputHandler = @Sendable (_ isConfig: Bool, _ isIDR: Bool, _ ptsUs: UInt64, _ annexB: Data) -> Void
+
+    private var session: VTCompressionSession?
+    private let encodeQueue = DispatchQueue(label: "dev.jync.vt-h264-encode", qos: .userInteractive)
+    private let outputHandler: OutputHandler
+    private var forceNextKeyframe = true
+    private var lastConfigAnnexB: Data?
+    private var isClosed = false
+
+    init(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int,
+        onEncoded: @escaping OutputHandler
+    ) throws {
+        self.outputHandler = onEncoded
+
+        var created: VTCompressionSession?
+        let encoderSpec: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: Int32(width),
+            height: Int32(height),
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: encoderSpec as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &created
+        )
+        guard status == noErr, let session = created else {
+            throw NSError(domain: "JyncH264Encoder", code: Int(status), userInfo: [
+                NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed (\(status))"
+            ])
+        }
+
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CABAC)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: fps * 2))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 2.0))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitrate))
+        // Keep instantaneous bitrate bounded so Wi-Fi never spikes
+        let bytesPerSec = max(bitrate / 6, 400_000)
+        VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_DataRateLimits,
+            value: [NSNumber(value: bytesPerSec), NSNumber(value: 1.0)] as CFArray
+        )
+
+        VTCompressionSessionPrepareToEncodeFrames(session)
+        self.session = session
+    }
+
+    deinit {
+        invalidate()
+    }
+
+    func requestKeyframe() {
+        encodeQueue.async { [weak self] in
+            guard let self, !self.isClosed else { return }
+            self.forceNextKeyframe = true
+            if let cfg = self.lastConfigAnnexB {
+                self.outputHandler(true, false, 0, cfg)
+            }
+        }
+    }
+
+    func encode(pixelBuffer: CVPixelBuffer, pts: CMTime, duration: CMTime) {
+        encodeQueue.async { [weak self] in
+            guard let self, !self.isClosed, let session = self.session else { return }
+
+            var frameProps: CFDictionary?
+            if self.forceNextKeyframe {
+                self.forceNextKeyframe = false
+                frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
+            }
+
+            VTCompressionSessionEncodeFrame(
+                session,
+                imageBuffer: pixelBuffer,
+                presentationTimeStamp: pts,
+                duration: duration,
+                frameProperties: frameProps,
+                infoFlagsOut: nil
+            ) { [weak self] status, _, sampleBuffer in
+                guard let self, !self.isClosed, status == noErr, let sampleBuffer else { return }
+                self.handleEncodedSample(sampleBuffer)
+            }
+        }
+    }
+
+    func invalidate() {
+        encodeQueue.sync {
+            guard !isClosed else { return }
+            isClosed = true
+            if let s = session {
+                VTCompressionSessionInvalidate(s)
+                session = nil
+            }
+        }
+    }
+
+    // MARK: - AVCC -> Annex-B Packaging
+
+    private func handleEncodedSample(_ sampleBuffer: CMSampleBuffer) {
+        let isKeyframe: Bool = {
+            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
+                  let first = attachments.first else {
+                return true
+            }
+            let notSync = (first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
+            return !notSync
+        }()
+
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let ptsUs: UInt64 = pts.isValid && pts.seconds.isFinite && pts.seconds >= 0
+            ? UInt64(pts.seconds * 1_000_000.0)
+            : UInt64(CFAbsoluteTimeGetCurrent() * 1_000_000.0)
+
+        // Emit Annex-B SPS + PPS config ahead of every keyframe
+        if isKeyframe, let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
+            if let configData = extractAnnexBConfig(from: formatDesc) {
+                lastConfigAnnexB = configData
+                outputHandler(true, false, ptsUs, configData)
+            }
+        }
+
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPointer
+        ) == kCMBlockBufferNoErr, let basePtr = dataPointer, totalLength > 4 else {
+            return
+        }
+
+        let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
+        var annexB = Data(capacity: totalLength + 32)
+        var offset = 0
+
+        while offset + 4 <= totalLength {
+            var bigEndianLen: UInt32 = 0
+            memcpy(&bigEndianLen, basePtr.advanced(by: offset), 4)
+            let nalLen = Int(UInt32(bigEndian: bigEndianLen))
+            offset += 4
+            guard nalLen > 0, offset + nalLen <= totalLength else { break }
+
+            annexB.append(contentsOf: startCode)
+            basePtr.advanced(by: offset).withMemoryRebound(to: UInt8.self, capacity: nalLen) { bytePtr in
+                annexB.append(bytePtr, count: nalLen)
+            }
+            offset += nalLen
+        }
+
+        guard !annexB.isEmpty else { return }
+        outputHandler(false, isKeyframe, ptsUs, annexB)
+    }
+
+    private func extractAnnexBConfig(from formatDesc: CMFormatDescription) -> Data? {
+        var paramCount = 0
+        guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            formatDesc,
+            parameterSetIndex: 0,
+            parameterSetPointerOut: nil,
+            parameterSetSizeOut: nil,
+            parameterSetCountOut: &paramCount,
+            nalUnitHeaderLengthOut: nil
+        ) == noErr, paramCount > 0 else {
+            return nil
+        }
+
+        let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
+        var out = Data()
+        for idx in 0..<paramCount {
+            var ptr: UnsafePointer<UInt8>?
+            var len = 0
+            let res = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                formatDesc,
+                parameterSetIndex: idx,
+                parameterSetPointerOut: &ptr,
+                parameterSetSizeOut: &len,
+                parameterSetCountOut: nil,
+                nalUnitHeaderLengthOut: nil
+            )
+            if res == noErr, let ptr, len > 0 {
+                out.append(contentsOf: startCode)
+                out.append(ptr, count: len)
+            }
+        }
+        return out.isEmpty ? nil : out
+    }
+}

@@ -12,6 +12,7 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
     @Published public var isEnabled: Bool = true
     @Published public var pointerSensitivity: Double = 1.4
     @Published public var naturalScrolling: Bool = true
+    public var activeDisplayBoundsProvider: (@Sendable () -> CGRect?)?
 
     private let injectQueue = DispatchQueue(label: "dev.jync.remote-input", qos: .userInteractive)
     private let privateEventSource = CGEventSource(stateID: .privateState)
@@ -125,6 +126,11 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
             injectQueue.async { [weak self] in
                 self?.injectGesture(gesture)
             }
+        case .macDisplayTouch:
+            guard let ev = MacDisplayTouchEvent.decode(from: frame.payload) else { return }
+            injectQueue.async { [weak self] in
+                self?.injectDisplayTouch(ev)
+            }
         case .androidTouch, .androidScroll, .androidKey, .androidText, .androidNav:
             break
         }
@@ -203,6 +209,65 @@ public final class RemoteInputInjector: ObservableObject, @unchecked Sendable {
         event.setDoubleValueField(.mouseEventDeltaX, value: scaledX)
         event.setDoubleValueField(.mouseEventDeltaY, value: scaledY)
         event.post(tap: .cghidEventTap)
+    }
+
+    private func injectDisplayTouch(_ ev: MacDisplayTouchEvent) {
+        let displayRect: CGRect = {
+            if let rect = activeDisplayBoundsProvider?(), !rect.isEmpty {
+                return rect
+            }
+            return CGDisplayBounds(CGMainDisplayID())
+        }()
+        let clampedX = max(0.0, min(1.0, Double(ev.normX)))
+        let clampedY = max(0.0, min(1.0, Double(ev.normY)))
+        let target = CGPoint(
+            x: displayRect.minX + clampedX * max(1.0, displayRect.width - 1.0),
+            y: displayRect.minY + clampedY * max(1.0, displayRect.height - 1.0)
+        )
+        trackedCursor = target
+        lastMoveTimestamp = CFAbsoluteTimeGetCurrent()
+
+        switch ev.action {
+        case .move:
+            let moveType: CGEventType = leftButtonDown ? .leftMouseDragged : .mouseMoved
+            postMouse(type: moveType, button: .left, at: target, clickState: 1)
+        case .down:
+            leftButtonDown = true
+            leftClickStreak = 0
+            postMouse(type: .mouseMoved, button: .left, at: target, clickState: 1)
+            postMouse(type: .leftMouseDown, button: .left, at: target, clickState: 1)
+        case .up:
+            leftButtonDown = false
+            postMouse(type: .leftMouseUp, button: .left, at: target, clickState: 1)
+        case .click:
+            let now = CFAbsoluteTimeGetCurrent()
+            let maxInterval = max(0.45, NSEvent.doubleClickInterval)
+            let dist = hypot(target.x - lastLeftClickLocation.x, target.y - lastLeftClickLocation.y)
+            if (now - lastLeftClickTime) <= maxInterval && dist <= 16.0 {
+                leftClickStreak = (leftClickStreak % 3) + 1
+            } else {
+                leftClickStreak = 1
+            }
+            lastLeftClickTime = now
+            lastLeftClickLocation = target
+            postMouse(type: .mouseMoved, button: .left, at: target, clickState: 1)
+            postMouse(type: .leftMouseDown, button: .left, at: target, clickState: leftClickStreak)
+            postMouse(type: .leftMouseUp, button: .left, at: target, clickState: leftClickStreak)
+        case .doubleClick:
+            lastLeftClickTime = CFAbsoluteTimeGetCurrent()
+            lastLeftClickLocation = target
+            leftClickStreak = 2
+            postMouse(type: .mouseMoved, button: .left, at: target, clickState: 1)
+            postMouse(type: .leftMouseDown, button: .left, at: target, clickState: 1)
+            postMouse(type: .leftMouseUp, button: .left, at: target, clickState: 1)
+            postMouse(type: .leftMouseDown, button: .left, at: target, clickState: 2)
+            postMouse(type: .leftMouseUp, button: .left, at: target, clickState: 2)
+        case .rightClick:
+            leftClickStreak = 0
+            postMouse(type: .mouseMoved, button: .left, at: target, clickState: 1)
+            postMouse(type: .rightMouseDown, button: .right, at: target, clickState: 1)
+            postMouse(type: .rightMouseUp, button: .right, at: target, clickState: 1)
+        }
     }
 
     private func injectMouseButton(_ ev: MacMouseButtonEvent) {

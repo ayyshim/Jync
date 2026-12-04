@@ -20,6 +20,10 @@ public enum ControlOpcode: UInt8, Sendable {
     case clipboardSync = 0x30
     case deckState = 0x40
     case deckAction = 0x41
+    case macDisplayStart = 0x50
+    case macDisplayStop = 0x51
+    case macDisplayState = 0x52
+    case macDisplayKeyframe = 0x53
 }
 
 public enum VideoOpcode: UInt8, Sendable {
@@ -49,6 +53,7 @@ public enum InputOpcode: UInt8, Sendable {
     case macKeyEvent = 0x13
     case macTextInput = 0x14
     case macGesture = 0x15
+    case macDisplayTouch = 0x16
 }
 
 // MARK: - Control Messages (JSON)
@@ -358,6 +363,98 @@ public struct DeckActionRequest: Codable, Equatable, Sendable {
         self.windowId = windowId
         self.pid = pid
         self.windowTitle = windowTitle
+    }
+}
+
+// MARK: - Mac -> Android External Monitor Messages (JSON)
+
+public enum MacDisplayMode: String, Codable, Equatable, Sendable {
+    case extend
+    case mirror
+}
+
+public struct MacDisplayInfo: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: UInt32 { displayId }
+    public let index: Int
+    public let displayId: UInt32
+    public let name: String
+    public let width: Int
+    public let height: Int
+    public let isVirtual: Bool
+
+    public init(
+        index: Int,
+        displayId: UInt32,
+        name: String,
+        width: Int,
+        height: Int,
+        isVirtual: Bool = false
+    ) {
+        self.index = index
+        self.displayId = displayId
+        self.name = name
+        self.width = width
+        self.height = height
+        self.isVirtual = isVirtual
+    }
+}
+
+public struct MacDisplayStartRequest: Codable, Equatable, Sendable {
+    public let mode: MacDisplayMode
+    public let displayIndex: Int?
+    public let width: Int?
+    public let height: Int?
+    public let fps: Int?
+    public let bitrate: Int?
+
+    public init(
+        mode: MacDisplayMode = .extend,
+        displayIndex: Int? = 1,
+        width: Int? = 1920,
+        height: Int? = 1080,
+        fps: Int? = 60,
+        bitrate: Int? = 8_000_000
+    ) {
+        self.mode = mode
+        self.displayIndex = displayIndex
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.bitrate = bitrate
+    }
+}
+
+public struct MacDisplayStateEvent: Codable, Equatable, Sendable {
+    public let active: Bool
+    public let mode: MacDisplayMode
+    public let activeDisplayIndex: Int?
+    public let width: Int
+    public let height: Int
+    public let fps: Int
+    public let permissionGranted: Bool
+    public let errorMessage: String?
+    public let displays: [MacDisplayInfo]
+
+    public init(
+        active: Bool,
+        mode: MacDisplayMode,
+        activeDisplayIndex: Int? = nil,
+        width: Int = 0,
+        height: Int = 0,
+        fps: Int = 60,
+        permissionGranted: Bool = true,
+        errorMessage: String? = nil,
+        displays: [MacDisplayInfo] = []
+    ) {
+        self.active = active
+        self.mode = mode
+        self.activeDisplayIndex = activeDisplayIndex
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.permissionGranted = permissionGranted
+        self.errorMessage = errorMessage
+        self.displays = displays
     }
 }
 
@@ -682,7 +779,63 @@ public struct MacKeyEvent: Equatable, Sendable {
     }
 }
 
+public enum MacDisplayTouchAction: UInt8, Equatable, Sendable {
+    case move = 0
+    case down = 1
+    case up = 2
+    case click = 3
+    case doubleClick = 4
+    case rightClick = 5
+}
+
+/// Direct touchscreen coordinate on the streamed Mac display (normalized `0.0...1.0`).
+public struct MacDisplayTouchEvent: Equatable, Sendable {
+    public let action: MacDisplayTouchAction
+    public let normX: Float
+    public let normY: Float
+
+    public init(action: MacDisplayTouchAction, normX: Float, normY: Float) {
+        self.action = action
+        self.normX = normX
+        self.normY = normY
+    }
+
+    public func encode() -> Data {
+        var out = Data(capacity: 10)
+        out.append(action.rawValue)
+        out.append(0)
+        var xBits = normX.bitPattern.bigEndian
+        var yBits = normY.bitPattern.bigEndian
+        withUnsafeBytes(of: &xBits) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: &yBits) { out.append(contentsOf: $0) }
+        return out
+    }
+
+    public static func decode(from data: Data) -> MacDisplayTouchEvent? {
+        guard data.count == 10,
+              let act = MacDisplayTouchAction(rawValue: data[data.startIndex]) else {
+            return nil
+        }
+        let i = data.startIndex
+        let xBits = readUInt32BE(data, at: i + 2)
+        let yBits = readUInt32BE(data, at: i + 6)
+        return MacDisplayTouchEvent(
+            action: act,
+            normX: Float(bitPattern: xBits),
+            normY: Float(bitPattern: yBits)
+        )
+    }
+}
+
 // MARK: - Binary Helpers
+
+@inline(__always)
+private func readUInt32BE(_ data: Data, at index: Data.Index) -> UInt32 {
+    (UInt32(data[index]) << 24)
+        | (UInt32(data[index + 1]) << 16)
+        | (UInt32(data[index + 2]) << 8)
+        | UInt32(data[index + 3])
+}
 
 @inline(__always)
 private func appendUInt16BE(_ value: UInt16, to data: inout Data) {

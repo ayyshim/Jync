@@ -293,4 +293,39 @@ final class JyncProtocolTests: XCTestCase {
         ))
         XCTAssertFalse(MacDeckManager.windowTitlesMatch("jync — launch.json", "teef — Dockerfile"))
     }
+
+    func testMacDisplayProtocolRoundTrip() throws {
+        let req = MacDisplayStartRequest(mode: .mirror, displayIndex: 2, width: 1920, height: 1080, fps: 60, bitrate: 8_000_000)
+        let reqData = try JSONEncoder().encode(req)
+        let decodedReq = try JSONDecoder().decode(MacDisplayStartRequest.self, from: reqData)
+        XCTAssertEqual(decodedReq, req)
+
+        let state = MacDisplayStateEvent(
+            active: true,
+            mode: .extend,
+            activeDisplayIndex: 3,
+            width: 1600,
+            height: 720,
+            fps: 60,
+            permissionGranted: true,
+            displays: [
+                MacDisplayInfo(index: 1, displayId: 1, name: "Built-in", width: 1920, height: 1080),
+                MacDisplayInfo(index: 2, displayId: 2, name: "DELL", width: 1920, height: 1080)
+            ]
+        )
+        let stateData = try JSONEncoder().encode(state)
+        let decodedState = try JSONDecoder().decode(MacDisplayStateEvent.self, from: stateData)
+        XCTAssertEqual(decodedState, state)
+
+        let touch = MacDisplayTouchEvent(action: .rightClick, normX: 0.42, normY: 0.73)
+        let encodedTouch = touch.encode()
+        XCTAssertEqual(encodedTouch.count, 10)
+        let decodedTouch = MacDisplayTouchEvent.decode(from: encodedTouch)
+        XCTAssertEqual(decodedTouch?.action, .rightClick)
+        XCTAssertEqual(decodedTouch?.normX ?? -1, 0.42, accuracy: 0.0001)
+        XCTAssertEqual(decodedTouch?.normY ?? -1, 0.73, accuracy: 0.0001)
+        XCTAssertEqual(ChannelID.macDisplayVideo.rawValue, 0x06)
+        XCTAssertEqual(ControlOpcode.macDisplayStart.rawValue, 0x50)
+        XCTAssertEqual(InputOpcode.macDisplayTouch.rawValue, 0x16)
+    }
 }

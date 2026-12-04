@@ -8,6 +8,7 @@ import WindowManager
 import NotificationBridge
 import CameraExtension
 import RemoteInputInjector
+import MacDisplayHost
 
 /// Central macOS application coordinator wiring the multiplexed ADB transport
 /// to screen windows, Mac Deck, notifications, Continuity Camera, and remote trackpad input.
@@ -21,6 +22,7 @@ public final class JyncCoordinator: ObservableObject {
     public let camera: ContinuityCameraController
     public let remoteInput: RemoteInputInjector
     public let deck: MacDeckManager
+    public let macDisplay: MacDisplayStreamer
 
     @Published public private(set) var peerDeviceName: String = "No Android Connected"
     @Published public private(set) var peerOSVersion: String = ""
@@ -39,6 +41,12 @@ public final class JyncCoordinator: ObservableObject {
         self.camera = ContinuityCameraController(multiplexer: mux)
         self.remoteInput = RemoteInputInjector(multiplexer: mux)
         self.deck = MacDeckManager(multiplexer: mux)
+        self.macDisplay = MacDisplayStreamer(multiplexer: mux)
+
+        let displayHost = self.macDisplay
+        self.remoteInput.activeDisplayBoundsProvider = { [weak displayHost] in
+            displayHost?.currentStreamedDisplayBounds()
+        }
 
         notifications.onOpenApp = { [weak self] packageName in
             self?.windows.openApp(packageName: packageName)
@@ -65,6 +73,7 @@ public final class JyncCoordinator: ObservableObject {
         camera.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         remoteInput.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         deck.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        macDisplay.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
 
         adb.$muxState
             .removeDuplicates()
@@ -74,6 +83,11 @@ public final class JyncCoordinator: ObservableObject {
                     self.sendHello()
                     self.windows.requestAppCatalog()
                     self.deck.syncDeckStateToAndroid()
+                    self.macDisplay.syncStateToAndroid()
+                } else if state == .disconnected {
+                    Task { @MainActor [weak self] in
+                        await self?.macDisplay.stop()
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -91,6 +105,7 @@ public final class JyncCoordinator: ObservableObject {
     }
 
     public func shutdown() {
+        macDisplay.shutdownSync()
         adb.shutdown()
     }
 
@@ -118,6 +133,7 @@ public final class JyncCoordinator: ObservableObject {
                 peerOSVersion = hello.osVersion
                 windows.requestAppCatalog()
                 deck.syncDeckStateToAndroid()
+                macDisplay.syncStateToAndroid()
             }
         case .ping:
             if let ping = multiplexer.decodeJSON(PingPongMessage.self, from: frame) {
@@ -134,6 +150,8 @@ public final class JyncCoordinator: ObservableObject {
             camera.handleControlFrame(frame)
         case .deckAction:
             deck.handleControlFrame(frame)
+        case .macDisplayStart, .macDisplayStop, .macDisplayKeyframe:
+            macDisplay.handleControlFrame(frame)
         case .clipboardSync:
             if let msg = multiplexer.decodeJSON(ClipboardSyncMessage.self, from: frame) {
                 NSPasteboard.general.clearContents()

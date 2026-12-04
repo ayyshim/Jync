@@ -15,7 +15,8 @@ let package = Package(
         .library(name: "WindowManager", targets: ["WindowManager"]),
         .library(name: "NotificationBridge", targets: ["NotificationBridge"]),
         .library(name: "CameraExtension", targets: ["CameraExtension"]),
-        .library(name: "RemoteInputInjector", targets: ["RemoteInputInjector"])
+        .library(name: "RemoteInputInjector", targets: ["RemoteInputInjector"]),
+        .library(name: "MacDisplayHost", targets: ["MacDisplayHost"])
     ],
     targets: [
         .target(
@@ -52,6 +53,11 @@ let package = Package(
             dependencies: ["Multiplexer"],
             path: "RemoteInputInjector"
         ),
+        .target(
+            name: "MacDisplayHost",
+            dependencies: ["Multiplexer"],
+            path: "MacDisplayHost"
+        ),
         .executableTarget(
             name: "JyncApp",
             dependencies: [
@@ -61,7 +67,8 @@ let package = Package(
                 "WindowManager",
                 "NotificationBridge",
                 "CameraExtension",
-                "RemoteInputInjector"
+                "RemoteInputInjector",
+                "MacDisplayHost"
             ],
             path: "JyncApp"
         ),

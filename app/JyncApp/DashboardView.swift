@@ -8,10 +8,12 @@ import WindowManager
 import NotificationBridge
 import CameraExtension
 import RemoteInputInjector
+import MacDisplayHost
 
 private enum ControlSection: String, CaseIterable, Identifiable {
     case devices = "Devices"
     case apps = "Apps & Mirror"
+    case monitor = "Mac Monitor"
     case deck = "Deck"
     case camera = "Continuity Cam"
     case trackpad = "Mac Trackpad"
@@ -23,6 +25,7 @@ private enum ControlSection: String, CaseIterable, Identifiable {
         switch self {
         case .devices: return "iphone"
         case .apps: return "square.grid.2x2.fill"
+        case .monitor: return "display.2"
         case .deck: return "rectangle.grid.3x2.fill"
         case .camera: return "video.fill"
         case .trackpad: return "rectangle.and.hand.point.up.left.filled"
@@ -34,6 +37,7 @@ private enum ControlSection: String, CaseIterable, Identifiable {
         switch self {
         case .devices: return [Color(red: 0.91, green: 0.47, blue: 0.98), Color(red: 0.39, green: 0.40, blue: 0.95)]
         case .apps: return [Color(red: 0.22, green: 0.74, blue: 0.97), Color(red: 0.15, green: 0.39, blue: 0.92)]
+        case .monitor: return [Color(red: 0.38, green: 0.65, blue: 0.98), Color(red: 0.54, green: 0.36, blue: 0.96)]
         case .deck: return [Color(red: 0.98, green: 0.75, blue: 0.14), Color(red: 0.58, green: 0.20, blue: 0.92)]
         case .camera: return [Color(red: 0.98, green: 0.44, blue: 0.52), Color(red: 0.86, green: 0.15, blue: 0.47)]
         case .trackpad: return [Color(red: 0.18, green: 0.83, blue: 0.75), Color(red: 0.06, green: 0.73, blue: 0.51)]
@@ -97,6 +101,8 @@ struct DashboardView: View {
                         )
                     case .apps:
                         AppsMirrorStageView(windows: coordinator.windows)
+                    case .monitor:
+                        MonitorStageView(macDisplay: coordinator.macDisplay)
                     case .deck:
                         DeckStageView(deck: coordinator.deck)
                     case .camera:
@@ -238,6 +244,8 @@ private struct LuminousAmbientBackdrop: View {
         switch section {
         case .apps:
             return [Color(red: 0.05, green: 0.13, blue: 0.27), Color(red: 0.06, green: 0.10, blue: 0.21), Color(red: 0.05, green: 0.07, blue: 0.14)]
+        case .monitor:
+            return [Color(red: 0.07, green: 0.10, blue: 0.26), Color(red: 0.10, green: 0.09, blue: 0.22), Color(red: 0.05, green: 0.06, blue: 0.13)]
         case .deck:
             return [Color(red: 0.16, green: 0.09, blue: 0.23), Color(red: 0.09, green: 0.08, blue: 0.18), Color(red: 0.05, green: 0.06, blue: 0.12)]
         case .camera:
@@ -258,6 +266,7 @@ private struct LuminousAmbientBackdrop: View {
         }
         switch section {
         case .apps: return Color(red: 0.22, green: 0.74, blue: 0.97)
+        case .monitor: return Color(red: 0.45, green: 0.58, blue: 0.99)
         case .deck: return Color(red: 0.98, green: 0.75, blue: 0.14)
         case .camera: return Color(red: 0.98, green: 0.44, blue: 0.52)
         case .trackpad: return Color(red: 0.18, green: 0.83, blue: 0.75)
@@ -1507,6 +1516,117 @@ private struct NotificationsStageView: View {
         if delta < 60 { return "now" }
         if delta < 3600 { return "\(delta / 60)m" }
         return "\(delta / 3600)h"
+    }
+}
+
+// MARK: - Mac -> Android External Monitor Stage
+
+private struct MonitorStageView: View {
+    @ObservedObject var macDisplay: MacDisplayStreamer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Mac Monitor")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                    Text("Use your Android phone as an extended Mac display or interactive mirror (D1 / D2).")
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.65))
+                }
+                Spacer()
+                if macDisplay.isStreaming {
+                    Button {
+                        Task { await macDisplay.stop() }
+                    } label: {
+                        Label("Stop Display", systemImage: "stop.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.red.opacity(0.85))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !macDisplay.screenRecordingGranted {
+                HStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundColor(.orange)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Screen Recording Permission Required")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Enable Jync in System Settings → Privacy & Security → Screen Recording, then restart Jync.")
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.72))
+                    }
+                    Spacer()
+                    Button("Grant Access") {
+                        macDisplay.openScreenRecordingSettings()
+                    }
+                    .buttonStyle(WhitePrimaryPillStyle())
+                }
+                .padding(16)
+                .background(Color.orange.opacity(0.14))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.38), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+
+            // Live Status + Quick Mode Launchers
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(macDisplay.isStreaming ? Color.green : Color.white.opacity(0.35))
+                        .frame(width: 9, height: 9)
+                    Text(macDisplay.statusMessage)
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    if macDisplay.isStreaming {
+                        Text("\(macDisplay.activeWidth)×\(macDisplay.activeHeight) · \(macDisplay.activeFPS)fps")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundColor(.cyan)
+                    }
+                }
+
+                if let err = macDisplay.lastError, !err.isEmpty {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundColor(.pink)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await macDisplay.start(mode: .extend) }
+                    } label: {
+                        Label("Extend (Jync Display)", systemImage: "rectangle.badge.plus")
+                    }
+                    .buttonStyle(WhitePrimaryPillStyle())
+
+                    ForEach(macDisplay.availableDisplays) { disp in
+                        Button {
+                            Task { await macDisplay.start(mode: .mirror, displayIndex: disp.index) }
+                        } label: {
+                            Label("Mirror D\(disp.index) · \(disp.name)", systemImage: "display")
+                        }
+                        .buttonStyle(SoftPillButtonStyle())
+                    }
+                }
+            }
+            .padding(18)
+            .background(Color.white.opacity(0.07))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+
+            Text("Tip: You can switch between Extend, D1, and D2 directly from the Monitor tab in the Android Companion app. Both modes support direct touchscreen click, drag, and 2-finger scroll.")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.55))
+
+            Spacer()
+        }
+        .padding(28)
     }
 }
 
