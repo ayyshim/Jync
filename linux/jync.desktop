@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Jync
+Comment=Continuity Suite for Omarchy Linux & Android
+Exec=sh -c 'if command -v chromium >/dev/null 2>&1; then exec chromium --app=http://127.0.0.1:27186; elif command -v google-chrome-stable >/dev/null 2>&1; then exec google-chrome-stable --app=http://127.0.0.1:27186; else exec xdg-open http://127.0.0.1:27186; fi'
+Icon=jync
+Terminal=false
+Categories=Utility;Network;
+StartupNotify=true

@@ -1,0 +1,13 @@
+[Unit]
+Description=Jync Continuity Daemon for Omarchy OS
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/jyncd --linux-host=true
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

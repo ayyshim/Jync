@@ -92,6 +92,12 @@ type Hub struct {
 	eventsMu   sync.Mutex
 	eventConns map[*ws.Conn]struct{}
 
+	// Optional in-process desktop host (used by Omarchy Linux mode so jyncd is a single binary)
+	localHostMu        sync.RWMutex
+	localHostOnFrame   func(protocol.WireFrame)
+	localHostOnConnect func()
+	extraRoutes        []func(*http.ServeMux)
+
 	// UDP server socket
 	udpConn *net.UDPConn
 
@@ -133,6 +139,35 @@ func (h *Hub) TokenHex() string                 { return h.tokenHex }
 func (h *Hub) Token8() [protocol.UDPTokenLen]byte { return h.token8 }
 func (h *Hub) ADB() *adb.Manager                { return h.adb }
 
+// AttachLocalHost attaches an in-process host (e.g. Omarchy Linux) directly to Hub frame routing.
+func (h *Hub) AttachLocalHost(onFrame func(protocol.WireFrame), onAndroidConnected func()) {
+	h.localHostMu.Lock()
+	h.localHostOnFrame = onFrame
+	h.localHostOnConnect = onAndroidConnected
+	h.localHostMu.Unlock()
+}
+
+// RegisterExtraRoutes mounts additional HTTP/WebSocket handlers on Hub's HTTP mux.
+func (h *Hub) RegisterExtraRoutes(fn func(*http.ServeMux)) {
+	h.localHostMu.Lock()
+	h.extraRoutes = append(h.extraRoutes, fn)
+	h.localHostMu.Unlock()
+}
+
+// SendToAndroid sends a WireFrame from an attached local host to the connected Android companion.
+func (h *Hub) SendToAndroid(frame protocol.WireFrame) {
+	if frame.Sequence == 0 {
+		frame.Sequence = h.seqCounter.Add(1)
+	}
+	if frame.Channel == protocol.ChanControl && frame.Type == protocol.CtrlDeckState {
+		h.mu.Lock()
+		h.deckStateJSON = append(json.RawMessage(nil), frame.Payload...)
+		h.mu.Unlock()
+		h.broadcastJSONEvent("deck_state", frame.Payload)
+	}
+	h.forwardToAndroid(frame)
+}
+
 func (h *Hub) Start(ctx context.Context) error {
 	if err := h.startUDPServer(ctx); err != nil {
 		return fmt.Errorf("udp server: %w", err)
@@ -173,6 +208,14 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("/ws/android", h.handleAndroidWS)
 	mux.HandleFunc("/ws/events", h.handleEventsWS)
 
+	h.localHostMu.RLock()
+	extras := make([]func(*http.ServeMux), len(h.extraRoutes))
+	copy(extras, h.extraRoutes)
+	h.localHostMu.RUnlock()
+	for _, fn := range extras {
+		fn(mux)
+	}
+
 	return withCORS(mux)
 }
 
@@ -199,6 +242,11 @@ func (h *Hub) Status() StatusSnapshot {
 	h.macMu.Lock()
 	macUp := h.macConn != nil
 	h.macMu.Unlock()
+	if !macUp {
+		h.localHostMu.RLock()
+		macUp = h.localHostOnFrame != nil
+		h.localHostMu.RUnlock()
+	}
 
 	lastUDP := h.lastUDPNano.Load()
 	udpActive := lastUDP > 0 && time.Since(time.Unix(0, lastUDP)) < 15*time.Second
@@ -427,6 +475,12 @@ func (h *Hub) handleAndroidWS(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[jyncd] Android Companion connected directly via LAN WebSocket (%s)", conn.RemoteAddr())
 	h.broadcastStatusEvent()
+	h.localHostMu.RLock()
+	onConn := h.localHostOnConnect
+	h.localHostMu.RUnlock()
+	if onConn != nil {
+		go onConn()
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -543,6 +597,13 @@ func (h *Hub) handleAndroidInboundFrame(frame protocol.WireFrame) {
 }
 
 func (h *Hub) forwardToMac(frame protocol.WireFrame) {
+	h.localHostMu.RLock()
+	localFn := h.localHostOnFrame
+	h.localHostMu.RUnlock()
+	if localFn != nil {
+		localFn(frame)
+	}
+
 	raw := frame.Encode()
 	h.macMu.Lock()
 	inCh, ctrlCh, vidCh := h.macInput, h.macCtrl, h.macVideo

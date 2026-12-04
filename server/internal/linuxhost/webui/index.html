@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Jync · Omarchy Control Center</title>
+<style>
+  :root {
+    --bg: #080a12;
+    --panel: rgba(255,255,255,0.06);
+    --border: rgba(255,255,255,0.12);
+    --text: #f3f6ff;
+    --muted: rgba(243,246,255,0.58);
+    --cyan: #38bdf8;
+    --emerald: #10b981;
+    --plum: #e879f9;
+    --indigo: #6366f1;
+    --danger: #f43f5e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    background: radial-gradient(circle at 75% 20%, rgba(56,189,248,.16), transparent 45%),
+                radial-gradient(circle at 20% 85%, rgba(232,121,249,.14), transparent 45%),
+                var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    overflow: hidden;
+  }
+  aside {
+    width: 230px;
+    background: rgba(0,0,0,0.34);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 20px 12px 14px;
+    gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
+  .brand svg { width: 34px; height: 34px; flex-shrink: 0; }
+  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand small { font-size: 11px; color: var(--muted); display: block; }
+  nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .nav-btn {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    color: rgba(255,255,255,0.78);
+    padding: 9px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .nav-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+  .nav-btn.active { background: rgba(255,255,255,0.15); color: #fff; font-weight: 600; }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,0.14); }
+  .footer {
+    border-top: 1px solid var(--border);
+    padding: 10px 8px 0;
+    font-size: 12px;
+  }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--plum); }
+  .dot.ok { background: var(--emerald); }
+  main { flex: 1; overflow-y: auto; padding: 28px 32px; }
+  .stage { display: none; max-width: 860px; }
+  .stage.active { display: block; }
+  h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 6px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 18px;
+    margin-bottom: 14px;
+  }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .between { justify-content: space-between; }
+  .btn {
+    border: 1px solid var(--border);
+    background: rgba(255,255,255,0.10);
+    color: #fff;
+    padding: 8px 15px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover { background: rgba(255,255,255,0.18); }
+  .btn.primary { background: #fff; color: #090b12; border-color: #fff; }
+  .btn.primary:hover { opacity: 0.9; }
+  .btn.danger { background: rgba(244,63,94,0.2); border-color: rgba(244,63,94,0.5); color: #fda4af; }
+  input[type=text] {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid var(--border);
+    color: #fff;
+    border-radius: 999px;
+    padding: 8px 14px;
+    font-size: 12px;
+    outline: none;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+  .app-tile {
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 10px 12px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .app-tile.pinned { border-color: var(--cyan); background: rgba(56,189,248,0.14); }
+  .app-tile img { width: 28px; height: 28px; border-radius: 7px; }
+  #mirrorCanvas {
+    width: 100%;
+    max-width: 360px;
+    aspect-ratio: 9 / 20;
+    background: #000;
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    display: block;
+    margin-top: 12px;
+    cursor: pointer;
+  }
+  .warn { color: #fbbf24; font-size: 12px; margin-top: 8px; }
+  .err { color: #fda4af; font-size: 12px; margin-top: 8px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">
+    <svg viewBox="0 0 512 512" fill="none">
+      <defs>
+        <linearGradient id="wl" x1="112" y1="128" x2="246" y2="384" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E879F9"/><stop offset="100%" stop-color="#6366F1"/></linearGradient>
+        <linearGradient id="wr" x1="400" y1="128" x2="266" y2="384" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#10B981"/></linearGradient>
+      </defs>
+      <rect x="24" y="24" width="464" height="464" rx="112" fill="#0B0E17" stroke="rgba(255,255,255,.18)" stroke-width="8"/>
+      <path d="M244 244 C216 168 158 124 114 136 C86 144 88 198 118 238 C142 270 192 274 244 260 Z" fill="url(#wl)"/>
+      <path d="M244 274 C198 278 144 294 138 338 C134 368 164 382 192 366 C218 352 236 316 244 282 Z" fill="url(#wl)" fill-opacity=".75"/>
+      <path d="M268 244 C296 168 354 124 398 136 C426 144 424 198 394 238 C370 270 320 274 268 260 Z" fill="url(#wr)"/>
+      <path d="M268 274 C314 278 368 294 374 338 C378 368 348 382 320 366 C294 352 276 316 268 282 Z" fill="url(#wr)" fill-opacity=".75"/>
+    </svg>
+    <div><h1>Jync</h1><small>Omarchy Continuity</small></div>
+  </div>
+
+  <nav>
+    <button class="nav-btn active" data-tab="devices"><span>Devices</span></button>
+    <button class="nav-btn" data-tab="monitor"><span>External Monitor</span></button>
+    <button class="nav-btn" data-tab="deck"><span>Hyprland Deck</span><span class="badge" id="deckBadge">0</span></button>
+    <button class="nav-btn" data-tab="apps"><span>Apps &amp; Mirror</span></button>
+    <button class="nav-btn" data-tab="camera"><span>Continuity Cam</span></button>
+    <button class="nav-btn" data-tab="trackpad"><span>Trackpad</span></button>
+    <button class="nav-btn" data-tab="notifications"><span>Notifications</span><span class="badge" id="notifBadge">0</span></button>
+  </nav>
+
+  <div class="footer">
+    <div><span class="dot" id="connDot"></span><strong id="connTitle">Not Connected</strong></div>
+    <div style="color:var(--muted);margin-top:4px" class="mono" id="connSub">jyncd :27186</div>
+  </div>
+</aside>
+
+<main>
+  <section id="tab-devices" class="stage active">
+    <h2>Devices</h2>
+    <p class="sub">Direct LAN UDP + WebSocket &amp; Wireless ADB bridge for Omarchy OS.</p>
+    <div class="card">
+      <div class="row between">
+        <div>
+          <strong id="devStatus">Scanning for Android devices…</strong>
+          <div class="mono" style="color:var(--muted);margin-top:4px" id="devMeta"></div>
+        </div>
+        <div class="row">
+          <button class="btn" onclick="refreshAll()">Refresh</button>
+          <button class="btn danger" onclick="post('/api/adb/disconnect',{})">Disconnect</button>
+        </div>
+      </div>
+      <div class="warn" id="sysWarn"></div>
+    </div>
+    <div class="card">
+      <strong style="display:block;margin-bottom:10px">Pair or Connect Wireless Debugging</strong>
+      <div class="row">
+        <input id="pairAddr" type="text" placeholder="IP:Port (e.g. 192.168.1.73:37123)" style="width:230px" />
+        <input id="pairCode" type="text" placeholder="6-digit code (pair only)" style="width:170px" />
+        <button class="btn primary" onclick="pairDevice()">Pair</button>
+        <button class="btn" onclick="connectDevice()">Connect</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-monitor" class="stage">
+    <h2>External Monitor</h2>
+    <p class="sub">Extend your Hyprland desktop onto Android with native headless virtual displays, or mirror D1/D2 with interactive touch.</p>
+    <div class="card">
+      <div class="row between" style="margin-bottom:14px">
+        <strong id="monStatus">Idle</strong>
+        <button class="btn danger" id="monStopBtn" style="display:none" onclick="post('/api/linux/display/stop',{})">Stop</button>
+      </div>
+      <div class="row" id="monButtons"></div>
+      <div class="err" id="monErr"></div>
+    </div>
+  </section>
+
+  <section id="tab-deck" class="stage">
+    <h2>Hyprland Deck</h2>
+    <p class="sub">Pin Omarchy apps to appear in the Android Deck with live focus sync and 4-way monitor/fullscreen swipes.</p>
+    <div class="card">
+      <div class="row between">
+        <strong>Installed Applications</strong>
+        <span class="mono" style="color:var(--muted)">Click to pin / unpin</span>
+      </div>
+      <div class="grid" id="deckGrid"></div>
+    </div>
+  </section>
+
+  <section id="tab-apps" class="stage">
+    <h2>Android Apps &amp; Screen Mirror</h2>
+    <p class="sub">Launch Android apps or stream your phone screen live via hardware WebCodecs.</p>
+    <div class="card">
+      <div class="row">
+        <button class="btn primary" onclick="startPhoneMirror()">Mirror Phone Screen</button>
+        <button class="btn danger" onclick="post('/api/apps/stop',{})">Stop Mirror</button>
+        <button class="btn" onclick="androidNav(1)">Back</button>
+        <button class="btn" onclick="androidNav(2)">Home</button>
+        <button class="btn" onclick="androidNav(3)">Recents</button>
+      </div>
+      <canvas id="mirrorCanvas" width="540" height="1200"></canvas>
+    </div>
+    <div class="card">
+      <strong>Installed Android Apps</strong>
+      <div class="grid" id="androidAppsGrid"></div>
+    </div>
+  </section>
+
+  <section id="tab-camera" class="stage">
+    <h2>Continuity Camera</h2>
+    <p class="sub">Stream your Android phone camera into a Linux v4l2loopback virtual webcam for Chrome, Zoom, Meet, and OBS.</p>
+    <div class="card">
+      <div class="row between">
+        <div>
+          <strong id="camStatus">Idle</strong>
+          <div class="mono" style="color:var(--muted);margin-top:4px" id="camDev"></div>
+        </div>
+        <div class="row">
+          <button class="btn primary" onclick="post('/api/linux/camera/start',{lens:'rear'})">Start Rear</button>
+          <button class="btn" onclick="post('/api/linux/camera/start',{lens:'front'})">Start Front</button>
+          <button class="btn danger" onclick="post('/api/linux/camera/stop',{})">Stop</button>
+        </div>
+      </div>
+      <div class="err" id="camErr"></div>
+    </div>
+  </section>
+
+  <section id="tab-trackpad" class="stage">
+    <h2>Wireless Trackpad</h2>
+    <p class="sub">Kernel /dev/uinput mouse, multi-touch scroll, pinch zoom, and Hyprland workspace gestures.</p>
+    <div class="card">
+      <div class="row between">
+        <div>
+          <strong id="tpStatus">Enabled</strong>
+          <div class="mono" style="color:var(--muted);margin-top:4px" id="tpMeta"></div>
+        </div>
+        <button class="btn primary" id="tpToggleBtn" onclick="toggleTrackpad()">Toggle</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-notifications" class="stage">
+    <h2>Notifications</h2>
+    <p class="sub">Android notifications mirrored to Omarchy (mako/swaync) with quick dismiss and reply.</p>
+    <div id="notifList"></div>
+  </section>
+</main>
+
+<script>
+let pinnedSet = new Set();
+let trackpadEnabled = true;
+
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.stage').forEach(s => s.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    if (btn.dataset.tab === 'deck') loadDeckApps();
+    if (btn.dataset.tab === 'apps') loadAndroidApps();
+    if (btn.dataset.tab === 'notifications') loadNotifs();
+  });
+});
+
+async function post(url, body) {
+  const res = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  setTimeout(refreshAll, 250);
+  return res.json().catch(() => ({}));
+}
+
+async function pairDevice() {
+  const addr = document.getElementById('pairAddr').value.trim();
+  const code = document.getElementById('pairCode').value.trim();
+  if (!addr || !code) return;
+  await post('/api/adb/pair', { address: addr, code });
+}
+
+async function connectDevice() {
+  const addr = document.getElementById('pairAddr').value.trim();
+  if (!addr) return;
+  await post('/api/adb/connect', { address: addr });
+}
+
+async function toggleTrackpad() {
+  trackpadEnabled = !trackpadEnabled;
+  await post('/api/linux/trackpad', { enabled: trackpadEnabled });
+}
+
+async function startPhoneMirror() {
+  await post('/api/apps/launch', { packageName: '' });
+  connectScreenWS();
+}
+
+function androidNav(action) {
+  post('/api/linux/android/input', { opcode: 5, action });
+}
+
+async function refreshAll() {
+  try {
+    const [st, lx] = await Promise.all([
+      fetch('/api/status').then(r => r.json()),
+      fetch('/api/linux/status').then(r => r.json()),
+    ]);
+    const connected = st.adbConnected || st.lanWsConnected || st.lanUdpActive;
+    document.getElementById('connDot').className = 'dot' + (connected ? ' ok' : '');
+    document.getElementById('connTitle').textContent = connected ? (st.activeDevice?.model || 'Android Connected') : 'Not Connected';
+    const rtt = st.rttMs >= 0 ? ` · ${st.rttMs} ms` : '';
+    document.getElementById('connSub').textContent = `${st.transportMode}${rtt}`;
+    document.getElementById('devStatus').textContent = connected ? `Connected (${st.activeDevice?.serial || 'LAN'})` : st.lastMessage;
+    document.getElementById('devMeta').textContent = `LAN: ${(st.lanHosts||[]).join(', ')} · ADB: ${st.adbInstalled ? st.adbPath : 'Missing'}`;
+
+    const warns = [];
+    if (!lx.hyprlandAvailable) warns.push('Hyprland IPC not detected');
+    if (!lx.uinputAvailable) warns.push(lx.uinputMessage);
+    document.getElementById('sysWarn').textContent = warns.join(' · ');
+
+    document.getElementById('deckBadge').textContent = lx.deckCount || 0;
+    document.getElementById('notifBadge').textContent = lx.notificationCount || 0;
+
+    // Monitor section
+    const d = lx.display || {};
+    document.getElementById('monStatus').textContent = d.active
+      ? `${d.mode === 'extend' ? 'Extending' : 'Mirroring D' + (d.activeDisplayIndex||1)} (${d.width}x${d.height} @ ${d.fps}fps)`
+      : 'Idle';
+    document.getElementById('monStopBtn').style.display = d.active ? 'inline-block' : 'none';
+    document.getElementById('monErr').textContent = d.errorMessage || '';
+    const monBtns = document.getElementById('monButtons');
+    monBtns.innerHTML = `<button class="btn primary" onclick="post('/api/linux/display/start',{mode:'extend',width:1600,height:720,fps:60,bitrate:8000000})">Extend (Jync Display)</button>` +
+      (d.displays || []).map(m =>
+        `<button class="btn" onclick="post('/api/linux/display/start',{mode:'mirror',displayIndex:${m.index},fps:60,bitrate:8000000})">Mirror D${m.index} · ${m.name}</button>`
+      ).join('');
+
+    // Camera
+    const c = lx.camera || {};
+    document.getElementById('camStatus').textContent = c.active ? `Streaming (${c.lens} ${c.width}x${c.height})` : 'Idle';
+    document.getElementById('camDev').textContent = c.v4l2Device ? `Virtual camera: ${c.v4l2Device}` : 'No v4l2loopback device detected';
+    document.getElementById('camErr').textContent = c.errorMessage || '';
+
+    // Trackpad
+    trackpadEnabled = !!lx.trackpadEnabled;
+    document.getElementById('tpStatus').textContent = trackpadEnabled ? 'Enabled' : 'Paused';
+    document.getElementById('tpMeta').textContent = lx.uinputAvailable ? '/dev/uinput kernel device active' : lx.uinputMessage;
+  } catch (e) {}
+}
+
+async function loadDeckApps() {
+  const data = await fetch('/api/linux/deck/apps').then(r => r.json()).catch(() => ({}));
+  pinnedSet = new Set(data.pinned || []);
+  const grid = document.getElementById('deckGrid');
+  grid.innerHTML = (data.installed || []).slice(0, 60).map(app => {
+    const pinned = pinnedSet.has(app.id);
+    return `<div class="app-tile ${pinned ? 'pinned' : ''}" onclick="togglePin('${app.id.replace(/'/g, '')}')"><span>${app.name}</span></div>`;
+  }).join('');
+}
+
+async function togglePin(id) {
+  if (pinnedSet.has(id)) pinnedSet.delete(id); else pinnedSet.add(id);
+  await post('/api/linux/deck/pin', { pinned: Array.from(pinnedSet) });
+  loadDeckApps();
+}
+
+async function loadAndroidApps() {
+  const data = await fetch('/api/linux/android/apps').then(r => r.json()).catch(() => ({}));
+  const grid = document.getElementById('androidAppsGrid');
+  grid.innerHTML = (data.apps || []).map(a =>
+    `<div class="app-tile" onclick="launchAndroidApp('${a.packageName}')">${a.iconPngBase64 ? `<img src="data:image/png;base64,${a.iconPngBase64}"/>` : ''}<span>${a.label}</span></div>`
+  ).join('');
+}
+
+async function launchAndroidApp(pkg) {
+  await post('/api/apps/launch', { packageName: pkg });
+  connectScreenWS();
+}
+
+async function loadNotifs() {
+  const data = await fetch('/api/linux/notifications').then(r => r.json()).catch(() => ({}));
+  const el = document.getElementById('notifList');
+  const list = data.notifications || [];
+  if (!list.length) { el.innerHTML = '<div class="card">No active Android notifications.</div>'; return; }
+  el.innerHTML = list.map(n => `
+    <div class="card">
+      <div class="row between">
+        <div><strong>${n.appName || 'App'} · ${n.title || ''}</strong><div style="color:var(--muted);font-size:12px;margin-top:4px">${n.text || ''}</div></div>
+        <button class="btn danger" onclick="post('/api/linux/notifications/dismiss',{key:${JSON.stringify(n.key)}}).then(loadNotifs)">Dismiss</button>
+      </div>
+    </div>`).join('');
+}
+
+// Hardware-accelerated WebCodecs Android Screen Mirror viewer + direct mouse touch
+let screenWS = null;
+let decoder = null;
+function connectScreenWS() {
+  if (screenWS) return;
+  const canvas = document.getElementById('mirrorCanvas');
+  const ctx2d = canvas.getContext('2d');
+  if ('VideoDecoder' in window) {
+    decoder = new VideoDecoder({
+      output: frame => {
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        ctx2d.drawImage(frame, 0, 0);
+        frame.close();
+      },
+      error: e => console.warn('VideoDecoder error', e)
+    });
+    decoder.configure({ codec: 'avc1.42001f', optimizeForLatency: true });
+  }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  screenWS = new WebSocket(`${proto}//${location.host}/ws/screen`);
+  screenWS.binaryType = 'arraybuffer';
+  screenWS.onclose = () => { screenWS = null; };
+  screenWS.onmessage = ev => {
+    const bytes = new Uint8Array(ev.data);
+    if (bytes.length <= 20 || !decoder) return;
+    const opcode = bytes[3];
+    if (opcode !== 3 && opcode !== 4) return;
+    const annexB = bytes.slice(20);
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: opcode === 3 ? 'key' : 'delta',
+        timestamp: performance.now() * 1000,
+        data: annexB
+      }));
+    } catch (_) {}
+  };
+
+  let dragging = false;
+  const sendTouch = (action, e) => {
+    const r = canvas.getBoundingClientRect();
+    const normX = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const normY = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    fetch('/api/linux/android/input', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ opcode: 1, action, normX, normY })
+    });
+  };
+  canvas.onpointerdown = e => { dragging = true; sendTouch(0, e); };
+  canvas.onpointermove = e => { if (dragging) sendTouch(2, e); };
+  canvas.onpointerup = e => { dragging = false; sendTouch(1, e); };
+}
+
+refreshAll();
+setInterval(refreshAll, 2500);
+</script>
+</body>
+</html>

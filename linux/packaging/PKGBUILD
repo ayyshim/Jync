@@ -1,0 +1,27 @@
+# Maintainer: Jync Contributors
+pkgname=jync-omarchy-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Open-source Android continuity suite for Omarchy Linux (Hyprland Deck, Trackpad, Virtual Monitor, Notifications, Continuity Cam)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/your-org/jync"
+license=('MIT')
+depends=('android-tools' 'wf-recorder' 'ffmpeg' 'libnotify' 'wl-clipboard')
+optdepends=(
+  'wtype: Wayland text typing from Android keyboard'
+  'v4l2loopback-dkms: Continuity Camera virtual webcam support'
+  'waybar: Top-bar status indicator'
+)
+source_x86_64=("jync-omarchy-v${pkgver}-linux-amd64.tar.gz")
+source_aarch64=("jync-omarchy-v${pkgver}-linux-arm64.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 jyncd "${pkgdir}/usr/bin/jyncd"
+  install -Dm755 jync-waybar.sh "${pkgdir}/usr/bin/jync-waybar"
+  install -Dm644 99-jync-uinput.rules "${pkgdir}/usr/lib/udev/rules.d/99-jync-uinput.rules"
+  install -Dm644 jync.desktop "${pkgdir}/usr/share/applications/jync.desktop"
+  install -Dm644 jync-icon-512.png "${pkgdir}/usr/share/icons/hicolor/512x512/apps/jync.png"
+  sed 's|/usr/local/bin/jyncd|/usr/bin/jyncd|g' jyncd.service | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/user/jyncd.service"
+}
