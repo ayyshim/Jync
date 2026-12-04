@@ -114,12 +114,19 @@ fun MacMonitorScreen(
     }
 
     // Compute a crisp landscape Extend resolution matching this phone's screen aspect ratio
+    // and match native refresh rate (e.g. 120Hz on high-refresh OLED phones) to halve frame wait!
     val phoneMetrics = context.resources.displayMetrics
     val phoneLong = max(phoneMetrics.widthPixels, phoneMetrics.heightPixels).coerceAtLeast(1280)
     val phoneShort = min(phoneMetrics.widthPixels, phoneMetrics.heightPixels).coerceAtLeast(720)
     val phoneAspect = phoneLong.toFloat() / phoneShort.toFloat()
     val extendWidth = 1600
     val extendHeight = ((extendWidth / phoneAspect).roundToInt() / 2 * 2).coerceIn(640, 1080)
+    val targetFps = remember(context) {
+        val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val hz = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
+        if (hz >= 110f) 120 else if (hz >= 85f) 90 else 60
+    }
+    val targetBitrate = if (targetFps >= 90) 12_000_000 else 8_000_000
 
     val physicalDisplays = state.displays.ifEmpty {
         listOf(
@@ -132,9 +139,18 @@ fun MacMonitorScreen(
         selectedTarget = target
         haptics.gestureConfirm()
         if (target == 0) {
-            MacDisplayStore.startExtend(width = extendWidth, height = extendHeight, fps = 60, bitrate = 8_000_000)
+            MacDisplayStore.startExtend(
+                width = extendWidth,
+                height = extendHeight,
+                fps = targetFps,
+                bitrate = targetBitrate
+            )
         } else {
-            MacDisplayStore.startMirror(displayIndex = target, fps = 60, bitrate = 8_000_000)
+            MacDisplayStore.startMirror(
+                displayIndex = target,
+                fps = targetFps,
+                bitrate = targetBitrate
+            )
         }
     }
 

@@ -247,6 +247,7 @@ object LanDirectClient {
             try {
                 val s = Socket()
                 s.tcpNoDelay = true
+                runCatching { s.trafficClass = 0x10 } // IPTOS_LOWDELAY for low-latency display & control frames
                 s.connect(InetSocketAddress(host, port), 2500)
                 socket = s
 

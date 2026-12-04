@@ -1,53 +1,73 @@
 package dev.jync.companion.monitor
 
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.util.Log
 import android.view.Surface
 import dev.jync.companion.connection.WireFrame
 import dev.jync.companion.connection.WireProtocol
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.Executors
 
 /**
- * Low-latency hardware H.264 decoder (`MediaCodec`) rendering incoming Mac display frames
- * (`CH_MAC_DISPLAY_VIDEO = 0x06`) zero-copy straight onto an Android `SurfaceView`.
+ * Ultra-low-latency asynchronous hardware H.264 decoder (`MediaCodec.Callback`) rendering
+ * incoming Mac display frames (`CH_MAC_DISPLAY_VIDEO = 0x06`) zero-copy straight onto an
+ * Android `SurfaceView` the microsecond hardware decode completes.
  */
 object MacDisplayDecoder {
     private const val TAG = "JyncMacDisplayDec"
     private const val MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
+    private const val MAX_PENDING_PACKETS = 4
 
-    private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "JyncMacDisplayDec").apply {
-            priority = Thread.MAX_PRIORITY
-            isDaemon = true
-        }
+    private data class PendingPacket(
+        val data: ByteArray,
+        val ptsUs: Long,
+        val flags: Int
+    )
+
+    private val thread = HandlerThread("JyncMacDisplayDec", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply {
+        isDaemon = true
+        start()
     }
+    private val handler = Handler(thread.looper)
 
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
+    private var codecGen: Long = 0L
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
+    private var configuredFps: Int = 60
     private var cachedConfigAnnexB: ByteArray? = null
     private var waitingForIDR: Boolean = true
-    private val bufferInfo = MediaCodec.BufferInfo()
+    private var lastKeyframeRequestMs: Long = 0L
+
+    private val availableInputIndices = ArrayDeque<Int>(16)
+    private val pendingPackets = ArrayDeque<PendingPacket>(8)
 
     fun attachSurface(newSurface: Surface?) {
-        worker.execute {
-            if (surface === newSurface) return@execute
+        handler.post {
+            if (surface === newSurface) return@post
             releaseCodecLocked()
             surface = newSurface
             waitingForIDR = true
             if (newSurface != null && newSurface.isValid) {
-                val cfg = cachedConfigAnnexB
                 val state = MacDisplayStore.state.value
+                val fps = if (state.fps > 0) state.fps else 60
+                applySurfaceFrameRate(newSurface, fps)
+
+                val cfg = cachedConfigAnnexB
                 if (cfg != null) {
                     configureCodecLocked(
                         newSurface,
                         if (state.width > 0) state.width else 1600,
                         if (state.height > 0) state.height else 900,
+                        fps,
                         cfg
                     )
                 }
@@ -59,7 +79,7 @@ object MacDisplayDecoder {
     }
 
     fun reset() {
-        worker.execute {
+        handler.post {
             releaseCodecLocked()
             cachedConfigAnnexB = null
             waitingForIDR = true
@@ -73,7 +93,7 @@ object MacDisplayDecoder {
         val annexB = frame.payload.copyOfRange(8, frame.payload.size)
         val type = frame.type
 
-        worker.execute {
+        handler.post {
             processPacketLocked(type, ptsUs, annexB)
         }
     }
@@ -86,11 +106,13 @@ object MacDisplayDecoder {
             val state = MacDisplayStore.state.value
             val w = if (state.width > 0) state.width else 1600
             val h = if (state.height > 0) state.height else 900
+            val fps = if (state.fps > 0) state.fps else 60
 
             if (targetSurface != null && targetSurface.isValid &&
-                (codec == null || configChanged || configuredWidth != w || configuredHeight != h)
+                (codec == null || configChanged || configuredWidth != w || configuredHeight != h || configuredFps != fps)
             ) {
-                configureCodecLocked(targetSurface, w, h, annexB)
+                applySurfaceFrameRate(targetSurface, fps)
+                configureCodecLocked(targetSurface, w, h, fps, annexB)
             }
             return
         }
@@ -102,51 +124,84 @@ object MacDisplayDecoder {
         if (codec == null) {
             val cfg = cachedConfigAnnexB ?: return
             val state = MacDisplayStore.state.value
+            val fps = if (state.fps > 0) state.fps else 60
+            applySurfaceFrameRate(targetSurface, fps)
             configureCodecLocked(
                 targetSurface,
                 if (state.width > 0) state.width else 1600,
                 if (state.height > 0) state.height else 900,
+                fps,
                 cfg
             )
         }
 
-        val activeCodec = codec ?: return
+        if (codec == null) return
         if (waitingForIDR && !isIDR) {
             return
         }
         if (isIDR) {
             waitingForIDR = false
+            // Fresh IDR supersedes any older queued frames — drop stale backlog immediately!
+            pendingPackets.removeAll { (it.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 }
+        } else if (pendingPackets.size >= MAX_PENDING_PACKETS) {
+            // Decoder fell behind — clear stale deltas and ask Mac for a clean IDR so lag never accumulates
+            pendingPackets.removeAll { (it.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 }
+            waitingForIDR = true
+            val now = System.currentTimeMillis()
+            if (now - lastKeyframeRequestMs > 350L) {
+                lastKeyframeRequestMs = now
+                MacDisplayStore.requestKeyframe()
+            }
+            return
         }
 
-        try {
-            val inIndex = activeCodec.dequeueInputBuffer(8_000L)
-            if (inIndex >= 0) {
-                val inputBuf = activeCodec.getInputBuffer(inIndex)
+        val flags = if (isIDR) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        pendingPackets.addLast(PendingPacket(annexB, ptsUs, flags))
+        pumpInputsLocked()
+    }
+
+    private fun pumpInputsLocked() {
+        val activeCodec = codec ?: return
+        while (availableInputIndices.isNotEmpty() && pendingPackets.isNotEmpty()) {
+            val idx = availableInputIndices.removeFirst()
+            val pkt = pendingPackets.removeFirst()
+            try {
+                val inputBuf = activeCodec.getInputBuffer(idx)
                 if (inputBuf != null) {
                     inputBuf.clear()
-                    inputBuf.put(annexB)
-                    val flags = if (isIDR) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                    activeCodec.queueInputBuffer(inIndex, 0, annexB.size, ptsUs, flags)
+                    inputBuf.put(pkt.data)
+                    activeCodec.queueInputBuffer(idx, 0, pkt.data.size, pkt.ptsUs, pkt.flags)
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Async queueInputBuffer error — resetting decoder: ${e.message}")
+                recoverDecoderLocked()
+                return
             }
-            drainOutputsLocked(activeCodec)
-        } catch (e: Exception) {
-            Log.w(TAG, "Decode error — resetting decoder: ${e.message}")
-            releaseCodecLocked()
-            waitingForIDR = true
-            MacDisplayStore.requestKeyframe()
         }
     }
 
-    private fun configureCodecLocked(targetSurface: Surface, width: Int, height: Int, configAnnexB: ByteArray) {
+    private fun configureCodecLocked(
+        targetSurface: Surface,
+        width: Int,
+        height: Int,
+        fps: Int,
+        configAnnexB: ByteArray
+    ) {
         releaseCodecLocked()
+        val myGen = ++codecGen
         try {
-            val decoder = MediaCodec.createDecoderByType(MIME_AVC)
+            val decoder = createLowLatencyAvcDecoder()
             val format = MediaFormat.createVideoFormat(MIME_AVC, width, height)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            // Qualcomm Snapdragon / MediaTek / generic zero-reorder low-latency decoder hints
+            format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+            format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
+            format.setInteger("vendor.low-latency.enable", 1)
+            format.setInteger("low-latency", 1)
 
             val nalUnits = splitAnnexBNals(configAnnexB)
             val sps = nalUnits.firstOrNull { (it.getOrNull(4)?.toInt()?.and(0x1F)) == 7 }
@@ -154,44 +209,129 @@ object MacDisplayDecoder {
             if (sps != null) format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
             if (pps != null) format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
 
+            decoder.setCallback(object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(mc: MediaCodec, index: Int) {
+                    if (myGen != codecGen || mc !== codec) return
+                    availableInputIndices.addLast(index)
+                    pumpInputsLocked()
+                }
+
+                override fun onOutputBufferAvailable(
+                    mc: MediaCodec,
+                    index: Int,
+                    info: MediaCodec.BufferInfo
+                ) {
+                    if (myGen != codecGen || mc !== codec) return
+                    try {
+                        // Present immediately on the very next vsync with zero frame-pacing delay!
+                        mc.releaseOutputBuffer(index, System.nanoTime())
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Async releaseOutputBuffer error: ${e.message}")
+                        recoverDecoderLocked()
+                    }
+                }
+
+                override fun onError(mc: MediaCodec, e: MediaCodec.CodecException) {
+                    if (myGen != codecGen || mc !== codec) return
+                    Log.w(TAG, "Hardware decoder error (${e.diagnosticInfo}) — resetting")
+                    recoverDecoderLocked()
+                }
+
+                override fun onOutputFormatChanged(mc: MediaCodec, newFormat: MediaFormat) {
+                    if (myGen != codecGen || mc !== codec) return
+                    Log.d(TAG, "Decoder output format: $newFormat")
+                }
+            }, handler)
+
             decoder.configure(format, targetSurface, null, 0)
             decoder.start()
 
-            // Also feed inline codec config buffer for vendor decoders that prefer in-band CSD
-            val cfgIdx = decoder.dequeueInputBuffer(10_000L)
-            if (cfgIdx >= 0) {
-                decoder.getInputBuffer(cfgIdx)?.let { buf ->
-                    buf.clear()
-                    buf.put(configAnnexB)
-                    decoder.queueInputBuffer(cfgIdx, 0, configAnnexB.size, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-                }
-            }
+            // Enqueue in-band CSD as first packet for vendor decoders that prefer inline config
+            pendingPackets.addLast(
+                PendingPacket(configAnnexB, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+            )
 
             codec = decoder
             configuredWidth = width
             configuredHeight = height
+            configuredFps = fps
             waitingForIDR = true
-            Log.i(TAG, "Hardware H.264 decoder configured (${width}x${height})")
+            Log.i(TAG, "Async low-latency H.264 decoder configured (${width}x${height} @ ${fps}Hz)")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to configure hardware H.264 decoder: ${e.message}")
             releaseCodecLocked()
         }
     }
 
-    private fun drainOutputsLocked(activeCodec: MediaCodec) {
-        while (true) {
-            val outIdx = activeCodec.dequeueOutputBuffer(bufferInfo, 0L)
-            when {
-                outIdx >= 0 -> activeCodec.releaseOutputBuffer(outIdx, true)
-                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    Log.d(TAG, "Decoder output format: ${activeCodec.outputFormat}")
+    private fun createLowLatencyAvcDecoder(): MediaCodec {
+        try {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            var fallbackHwName: String? = null
+            for (info in list.codecInfos) {
+                if (info.isEncoder) continue
+                if (!info.supportedTypes.any { it.equals(MIME_AVC, ignoreCase = true) }) continue
+                val isSoftware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info.isSoftwareOnly
+                } else {
+                    info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                        info.name.startsWith("c2.android.", ignoreCase = true)
                 }
-                else -> break
+                if (isSoftware) continue
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val caps = runCatching { info.getCapabilitiesForType(MIME_AVC) }.getOrNull()
+                    if (caps?.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) == true) {
+                        Log.i(TAG, "Selected hardware low-latency decoder: ${info.name}")
+                        return MediaCodec.createByCodecName(info.name)
+                    }
+                }
+                if (fallbackHwName == null) {
+                    fallbackHwName = info.name
+                }
+            }
+            if (fallbackHwName != null) {
+                Log.i(TAG, "Selected hardware decoder: $fallbackHwName")
+                return MediaCodec.createByCodecName(fallbackHwName)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Decoder discovery fallback: ${e.message}")
+        }
+        return MediaCodec.createDecoderByType(MIME_AVC)
+    }
+
+    private fun applySurfaceFrameRate(targetSurface: Surface, fps: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                targetSurface.setFrameRate(
+                    fps.toFloat().coerceIn(30f, 120f),
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                targetSurface.setFrameRate(
+                    fps.toFloat().coerceIn(30f, 120f),
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                )
             }
         }
     }
 
+    private fun recoverDecoderLocked() {
+        releaseCodecLocked()
+        waitingForIDR = true
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeRequestMs > 350L) {
+            lastKeyframeRequestMs = now
+            MacDisplayStore.requestKeyframe()
+        }
+    }
+
     private fun releaseCodecLocked() {
+        codecGen++
+        availableInputIndices.clear()
+        pendingPackets.clear()
         val c = codec ?: return
         codec = null
         try { c.stop() } catch (_: Exception) {}
