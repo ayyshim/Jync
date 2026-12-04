@@ -1,95 +1,182 @@
-# Jync
+<div align="center">
+  <img src="assets/jync-butterfly.svg" alt="Jync Logo" width="112" height="112" />
+  <h1>Jync</h1>
+  <p><strong>Open-source macOS &amp; Omarchy Linux ↔ Unrooted Android Continuity Suite</strong></p>
+  <p>Zero root · Zero <code>scrcpy</code> · Zero APK repacking · Ultra-low-latency Direct LAN UDP/WebSocket + Wireless ADB</p>
+</div>
 
-Open-source **macOS 13+ ↔ Unrooted Android 11+ Continuity Suite** over Wireless ADB — built directly on native macOS and Android frameworks with **zero root**, **zero `scrcpy`**, and **zero APK repacking/hooking**.
+---
 
 ## Features
 
-1. **Wireless ADB & Multiplexed Tunneling (`ADBManager` / `Multiplexer`)**
-   - Bonjour/mDNS auto-discovery (`_adb-tls-pairing._tcp`, `_adb-tls-connect._tcp`), `adb pair` & `adb connect`, single loopback tunnel (`adb forward tcp:27183 localabstract:jync_mux`) multiplexing all 5 channels, and automatic reconnection on sleep or wireless debugging port rotation.
-2. **Custom Screen & Per-App Native Windows (`StreamDecoder` / `WindowManager`)**
-   - Android `MediaProjection` + `VirtualDisplay` + hardware `MediaCodec` (H.264/H.265) decoded on macOS via `VideoToolbox` and rendered zero-copy via `Metal` inside minimal-chrome per-app `NSWindow`s.
-   - Synced Android app catalog (`PackageManager`), `⌘⇧J` floating Spotlight-style app switcher, and pointer/scroll/keyboard forwarding via Android `AccessibilityService`.
-3. **Real-Time Two-Way Notification Sync (`NotificationBridge` / `notifications`)**
-   - Android `NotificationListenerService` ↔ macOS `UNUserNotificationCenter` banners with `RemoteInput` inline text replies, two-way dismissal, and click-to-open inside the matching macOS app window.
-4. **Continuity Camera — Android as a Native macOS Webcam (`CameraExtension` / `camera`)**
-   - Android `CameraX` + hardware `MediaCodec` H.264 stream decoded via `VideoToolbox` and pushed into a bundled **CoreMediaIO Camera Extension (`CMIOExtension`)**, exposing Android's camera directly in Zoom, Google Meet, FaceTime, OBS, and browsers with remote lens, torch, resolution/FPS, and pause controls.
-5. **Wireless Mac Trackpad & Keyboard (`RemoteInputInjector` / `trackpad`)**
-   - Dedicated Android multi-touch trackpad (single-finger move/tap, two-finger right-click and scroll), macOS shortcut bar, and soft-keyboard text entry injected system-wide via CoreGraphics `CGEvent`.
+| Feature | macOS (13+) | Omarchy Linux (Arch + Hyprland) | Android Companion (11+) |
+| --- | :---: | :---: | :---: |
+| **Interactive External Monitor (Extend + Mirror D1/D2)** | Virtual `CGVirtualDisplay` + `ScreenCaptureKit` + Apple Silicon `VideoToolbox` (up to 120Hz) | Native `hyprctl output create headless` + `wf-recorder` (VAAPI / zerolatency x264) | Async hardware `MediaCodec` (`c2.qti.avc.decoder.low_latency`) + 1:1 touchscreen |
+| **Wireless Trackpad & Multi-Touch Gestures** | CoreGraphics `CGEvent` + Frosted Glass trail + pinch/scroll lock + Spaces swipes | Kernel `/dev/uinput` mouse/keyboard + Hyprland workspace/Expo/Walker gestures | 120Hz Direct LAN UDP (~2–5ms) + configurable `70-30` / `100-0` / `0-100` layout |
+| **Live App Deck** | Pinned apps, live `AXObserver` focus sync, 4-way monitor/fullscreen/minimize swipes | Hyprland IPC (`.socket2.sock`) focus sync + `.desktop` icons + 4-way monitor swipes | Touch Deck with app icons, multi-window switcher, and directional swipes |
+| **Android App Mirroring** | Hardware `VideoToolbox` + `Metal` per-app native windows + `⌘⇧J` launcher | Embedded WebCodecs `<canvas>` live viewer + Android app launcher | `MediaProjection` + `VirtualDisplay` + `AccessibilityService` input |
+| **Two-Way Notifications** | Native `UNUserNotificationCenter` with inline replies & dismiss | `notify-send` (`mako`/`swaync`) + Web Control Center dismiss/reply | `NotificationListenerService` + `RemoteInput` inline replies |
+| **Continuity Camera** | CoreMediaIO (`CMIOExtension`) virtual webcam | `v4l2loopback` virtual webcam (`/dev/videoX`) via `ffmpeg` | `CameraX` hardware H.264 stream (rear/front + torch) |
+| **1-Click Self-Updater** | Updates `Jync.app` (preserving local code-signing) + Android split APK | Updates `jyncd` + Android split APK | Automatic CPU ABI matching (`arm64-v8a` / `armeabi-v7a` / `x86_64`) |
 
-## Repository Layout
+---
+
+## Installation
+
+Download the latest release from [GitHub Releases](https://github.com/ayyshim/jync/releases/latest).
+
+### 1. Android Companion (Required for both macOS & Omarchy)
+
+1. Download the split APK matching your phone from [Releases](https://github.com/ayyshim/jync/releases/latest):
+   - **`jync-companion-vX.Y.Z-arm64-v8a.apk`** *(recommended for modern Android phones)*
+   - `jync-companion-vX.Y.Z-armeabi-v7a.apk` *(older 32-bit ARM)*
+   - `jync-companion-vX.Y.Z-x86_64.apk` *(emulators / x86 tablets)*
+   - `jync-companion-vX.Y.Z-universal.apk` *(works on any device)*
+2. Install the APK on your Android 11+ phone.
+3. On your phone, enable **Settings → Developer options → Wireless debugging**.
+4. Open **Jync Companion** and grant the optional permissions you want to use (Notifications, Accessibility for screen control, Camera for Continuity Cam).
+
+---
+
+### 2. macOS Setup
+
+#### Install from Release `.dmg`
+1. Download **`Jync-vX.Y.Z-macos-arm64.dmg`** from [Releases](https://github.com/ayyshim/jync/releases/latest).
+2. Open the `.dmg` and drag **Jync.app** into **Applications**.
+3. On first launch, if macOS Gatekeeper warns about an unsigned/self-signed app:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Jync.app
+   ```
+4. Launch **Jync** and grant:
+   - **Accessibility** (*System Settings → Privacy & Security → Accessibility*) — for Trackpad, Deck, and Monitor touch control.
+   - **Screen Recording** (*System Settings → Privacy & Security → Screen Recording*) — for Extend & Mirror Mac Monitor.
+
+#### Persist macOS Permissions Across Rebuilds (Recommended for Local Builds)
+Ad-hoc signatures reset macOS TCC permissions on every rebuild. Run this once to create a local `"Jync Local Dev"` signing certificate so Accessibility and Screen Recording stay granted permanently:
+```bash
+./app/setup-codesign.sh
+```
+
+#### Pair & Connect
+1. Open **Jync Control Center → Devices**.
+2. On Android, open **Developer options → Wireless debugging → Pair device with pairing code**.
+3. Enter the **IP:Port** and **6-digit code** in Jync and click **Pair**, then connect using the main Wireless Debugging **IP:Port**.
+4. Once connected, Jync automatically upgrades Trackpad, Deck, and Monitor streams to **Direct LAN UDP (`:27185`) + Direct LAN WebSocket (`:27186`)**.
+
+---
+
+### 3. Omarchy Linux Setup (Arch + Hyprland + PipeWire + Waybar)
+
+#### Check your CPU architecture
+```bash
+uname -m
+```
+- `x86_64` → download **`jync-omarchy-vX.Y.Z-linux-amd64.tar.gz`**
+- `aarch64` → download **`jync-omarchy-vX.Y.Z-linux-arm64.tar.gz`**
+
+#### Install
+```bash
+tar -xzf jync-omarchy-vX.Y.Z-linux-amd64.tar.gz   # or linux-arm64
+cd jync-omarchy-vX.Y.Z-linux-amd64
+./install-omarchy.sh
+```
+
+`install-omarchy.sh` automatically:
+- Installs Arch runtime dependencies (`android-tools`, `wf-recorder`, `ffmpeg`, `libnotify`, `wl-clipboard`, `wtype`)
+- Installs `/usr/local/bin/jyncd` and `/usr/local/bin/jync-waybar`
+- Configures `/dev/uinput` (`99-jync-uinput.rules` with `uaccess` + `input` group) for rootless Trackpad & Monitor touch
+- Installs the **Jync** launcher entry + icon in Walker and enables `jyncd.service` via `systemd --user`
+
+#### Open Control Center & Pair
+- Launch **Jync** from Walker, or open **`http://127.0.0.1:27186`**.
+- Pair/Connect your phone under **Devices** (or via terminal: `adb pair <IP>:<PORT> <CODE>` then `adb connect <IP>:<PORT>`).
+
+#### Optional: Waybar Status Module
+Add `"custom/jync"` to your Waybar config (`~/.config/waybar/config.jsonc`):
+```json
+"custom/jync": {
+  "exec": "/usr/local/bin/jync-waybar",
+  "return-type": "json",
+  "interval": 3,
+  "on-click": "chromium --app=http://127.0.0.1:27186"
+}
+```
+
+#### Optional: Continuity Camera on Omarchy (`v4l2loopback`)
+```bash
+sudo pacman -S v4l2loopback-dkms
+sudo modprobe v4l2loopback card_label="Jync Camera" exclusive_caps=1
+```
+
+#### Uninstall on Omarchy
+```bash
+./uninstall-omarchy.sh
+```
+
+---
+
+## Updating Jync
+
+Open **Jync Control Center** (on either macOS or Omarchy Linux) and click **Check Updates** in the sidebar footer to update:
+- **Both** desktop host + connected Android Companion (automatically downloads the exact split ABI APK for your phone)
+- **Desktop only** (`Jync.app` on macOS, `jyncd` on Omarchy)
+- **Companion APK only** (installed over ADB)
+
+---
+
+## Building from Source
+
+### macOS (`app/` + `server/`)
+```bash
+# Run Go & Swift tests
+(cd server && go test -race ./...)
+(cd app && swift test)
+
+# Build Jync.app (includes Go jyncd + AppIcon.icns)
+./app/build-app.sh release
+
+# Optional: build macOS .dmg
+./app/build-dmg.sh v0.1.0
+```
+
+### Omarchy Linux (`server/` + `linux/`)
+```bash
+cd server
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -o bin/jyncd ./cmd/jyncd
+../linux/install-omarchy.sh
+```
+
+### Android Companion (`companion/`)
+```bash
+cd companion
+./gradlew testDebugUnitTest assembleDebug
+
+# Build split release APKs (arm64-v8a, armeabi-v7a, x86_64, universal)
+JYNC_SPLIT_APKS=true ./gradlew assembleRelease -x lintVitalRelease
+```
+
+---
+
+## Architecture
 
 ```text
 jync/
-├── protocol/                   # Shared 12-byte multiplexed wire spec & JSON schemas
-├── app/                        # macOS native app & CMIOExtension (Swift 5.10, macOS 13+)
-│   ├── ADBManager/             # Wireless ADB mDNS discovery, pairing, port forwarding
-│   ├── Multiplexer/            # 12-byte big-endian binary framing + 5-channel router
-│   ├── StreamDecoder/          # VideoToolbox H.264/H.265 hardware decoder + Metal view
-│   ├── WindowManager/          # Per-app NSWindow lifecycle, ⌘⇧J launcher, Mac->Android input
-│   ├── NotificationBridge/     # UNUserNotificationCenter sync & inline reply bridge
-│   ├── CameraExtension/        # CoreMediaIO (CMIOExtension) virtual webcam provider & client
-│   ├── RemoteInputInjector/    # CoreGraphics CGEvent mouse, scroll & keyboard injector
-│   ├── JyncApp/                # Menu bar app, Control Center, pairing & camera studio UI
-│   ├── Extensions/             # JyncCameraExtension.systemextension entry point & plist
-│   ├── Tests/JyncTests/        # Swift unit tests
-│   ├── build-app.sh            # Packages local Jync.app without XcodeGen
-│   └── project.yml             # XcodeGen spec for signed .app + CMIOExtension bundle
-└── companion/                  # Android companion app (Kotlin, minSdk 30, Jetpack Compose)
-    └── app/src/main/java/dev/jync/companion/
-        ├── connection/         # LocalServerSocket ("jync_mux") + ForegroundService orchestrator
-        ├── streaming/          # MediaProjection + VirtualDisplay + MediaCodec + AppCatalog
-        ├── input/              # AccessibilityService gesture/key/text dispatcher
-        ├── notifications/      # NotificationListenerService + RemoteInput inline reply
-        ├── camera/             # CameraX + MediaCodec H.264 Continuity Camera streamer
-        ├── trackpad/           # Multi-touch Mac Trackpad & keyboard UI + binary sender
-        └── ui/                 # Jetpack Compose Status, Permissions, Camera & Trackpad tabs
+├── assets/                     # Jync Butterfly SVG, 512px PNG & macOS AppIcon.icns
+├── protocol/                   # Shared 12-byte multiplexed wire protocol & schemas
+├── server/                     # Go jyncd daemon (Direct LAN UDP/WS + ADB + Omarchy Linux host + Self-Updater)
+│   ├── cmd/jyncd/              # Unified daemon entrypoint (macOS & Linux)
+│   └── internal/
+│       ├── adb/                # ADB discovery, pairing, forwarding
+│       ├── hub/                # Prioritized multi-channel router + REST/WS APIs
+│       ├── linuxhost/          # Omarchy host: uinput, Hyprland Deck/Display, Notifications, Camera, Web UI
+│       ├── protocol/           # Binary framing + UDP fast-path codec
+│       ├── updater/            # GitHub Releases self-updater (macOS DMG, Omarchy tarball, split APKs)
+│       └── ws/                 # Zero-dependency RFC 6455 WebSocket server
+├── linux/                      # Omarchy OS installer, udev uinput rule, systemd service, Waybar & PKGBUILD
+├── app/                        # Native macOS app (Swift 5.10, SwiftUI, ScreenCaptureKit, VideoToolbox, CGVirtualDisplay)
+├── companion/                  # Android companion app (Kotlin, Jetpack Compose, async MediaCodec, CameraX)
+└── .github/workflows/          # Automated vX.Y.Z release builds (macOS DMG, Omarchy Linux, split APKs)
 ```
-
-## Quick Start
-
-### 1. macOS App (`app/`)
-
-- **Build & run tests (SwiftPM):**
-  ```bash
-  cd app
-  swift test
-  swift run JyncApp
-  ```
-- **Package a local `Jync.app` bundle (no XcodeGen required — enables `UNUserNotificationCenter` & Menu Bar mode):**
-  ```bash
-  cd app
-  ./build-app.sh
-  open dist/Jync.app
-  ```
-- **Bundle & sign with CoreMediaIO Continuity Camera (`CMIOExtension`):**
-  macOS requires system extensions to be embedded inside a signed `.app` bundle with an Apple Developer Team ID:
-  ```bash
-  cd app
-  brew install xcodegen
-  xcodegen generate
-  open Jync.xcodeproj
-  ```
-  Select your Development Team on both `Jync` and `JyncCameraExtension` targets, build/run, and click **Install Virtual Webcam Extension** in Jync Control Center → Continuity Camera.
-
-### 2. Android Companion (`companion/`)
-
-Open `companion/` in Android Studio (or run Gradle with Android SDK 35 + JDK 17):
-```bash
-cd companion
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-### 3. Pairing & Permissions (Unrooted)
-
-1. On Android (11+): enable **Developer options → Wireless debugging**.
-2. Open **Jync Companion** on Android and grant the one-time permissions you want (`MediaProjection`, `Notification Listener`, `Accessibility Service`, `Camera`).
-3. Open **Jync** on macOS → **Control Center → Wireless ADB**, pair once with the 6-digit Wireless Debugging code (`adb pair`), and connect (`adb connect`). Jync automatically creates `adb forward tcp:27183 localabstract:jync_mux`.
-4. For the Wireless Mac Trackpad, grant macOS **Accessibility** permission in **Control Center → Trackpad & Setup**.
-
-## Protocol
-
-See [protocol/README.md](protocol/README.md) and [protocol/schemas/](protocol/schemas/) for the 12-byte big-endian frame format, channel IDs (`0x01`–`0x05`), binary input layouts, and JSON control/notification schemas.
 
 ## License
 
