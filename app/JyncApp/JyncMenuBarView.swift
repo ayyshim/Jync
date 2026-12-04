@@ -6,6 +6,7 @@ import WindowManager
 import NotificationBridge
 import CameraExtension
 import RemoteInputInjector
+import MacDisplayHost
 
 struct JyncMenuBarView: View {
     @ObservedObject var coordinator: JyncCoordinator
@@ -21,6 +22,7 @@ struct JyncMenuBarView: View {
             notifications: coordinator.notifications,
             camera: coordinator.camera,
             remoteInput: coordinator.remoteInput,
+            macDisplay: coordinator.macDisplay,
             openDashboard: openDashboard
         )
     }
@@ -35,6 +37,7 @@ private struct MenuBarContentView: View {
     @ObservedObject var notifications: NotificationBridge
     @ObservedObject var camera: ContinuityCameraController
     @ObservedObject var remoteInput: RemoteInputInjector
+    @ObservedObject var macDisplay: MacDisplayStreamer
     let openDashboard: () -> Void
 
     private let accentCyan = Color(red: 0.22, green: 0.74, blue: 0.97)
@@ -120,6 +123,24 @@ private struct MenuBarContentView: View {
                     .disabled(!isUnlocked)
                 Toggle("Wireless Mac Trackpad", isOn: $remoteInput.isEnabled)
                     .disabled(!isUnlocked)
+
+                HStack {
+                    Label(macDisplay.isStreaming ? "Mac Monitor (Live)" : "Mac Monitor", systemImage: "display.2")
+                    Spacer()
+                    Button(macDisplay.isStreaming ? "Stop" : "Extend") {
+                        Task {
+                            if macDisplay.isStreaming {
+                                await macDisplay.stop()
+                            } else {
+                                await macDisplay.start(mode: .extend)
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .tint(macDisplay.isStreaming ? .red : accentCyan)
+                    .disabled(!isUnlocked && !macDisplay.isStreaming)
+                }
 
                 HStack {
                     Label("Continuity Camera", systemImage: "video.fill")

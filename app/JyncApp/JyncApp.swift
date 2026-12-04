@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import MacDisplayHost
 
 final class JyncAppDelegate: NSObject, NSApplicationDelegate {
     var onWillTerminate: (() -> Void)?
@@ -65,8 +66,16 @@ struct JyncApp: App {
                 NSApp.activate(ignoringOtherApps: true)
             }
         } label: {
-            Image(systemName: "sparkles")
+            JyncMenuBarIcon(macDisplay: coordinator.macDisplay)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct JyncMenuBarIcon: View {
+    @ObservedObject var macDisplay: MacDisplayStreamer
+
+    var body: some View {
+        Image(systemName: macDisplay.isStreaming ? "display.2" : "sparkles")
     }
 }

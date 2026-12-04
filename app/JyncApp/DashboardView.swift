@@ -294,6 +294,7 @@ private struct LuminousSidebarRail: View {
     @ObservedObject var notifications: NotificationBridge
     @Binding var selected: ControlSection
     let isUnlocked: Bool
+    @State private var hoveredSection: ControlSection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -314,6 +315,7 @@ private struct LuminousSidebarRail: View {
                 ForEach(ControlSection.allCases) { section in
                     let locked = (section != .devices && !isUnlocked)
                     let isSelected = (selected == section)
+                    let isHovered = (!locked && hoveredSection == section)
 
                     Button {
                         guard !locked else { return }
@@ -359,12 +361,21 @@ private struct LuminousSidebarRail: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isSelected ? Color.white.opacity(0.15) : Color.clear)
+                                .fill(
+                                    isSelected
+                                        ? Color.white.opacity(0.16)
+                                        : (isHovered ? Color.white.opacity(0.08) : Color.clear)
+                                )
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredSection = hovering ? section : (hoveredSection == section ? nil : hoveredSection)
+                    }
                     .disabled(locked)
                     .opacity(locked ? 0.55 : 1.0)
                 }
