@@ -22,8 +22,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -79,13 +85,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -276,6 +292,7 @@ private fun JyncCompanionApp() {
                 ) {
                     FrostedLandscapeNavRail(
                         selected = selectedTab,
+                        isMonitorActive = macDisplayState.active,
                         onSelect = {
                             if (it != CompanionTab.PAD) deckFromMonitor = false
                             selectedTabIndex = it.index
@@ -324,6 +341,7 @@ private fun JyncCompanionApp() {
 
                 FrostedBottomNavBar(
                     selected = selectedTab,
+                    isMonitorActive = macDisplayState.active,
                     onSelect = {
                         if (it != CompanionTab.PAD) deckFromMonitor = false
                         selectedTabIndex = it.index
@@ -1152,6 +1170,7 @@ private fun applyCenterCropTransform(
 @Composable
 private fun FrostedBottomNavBar(
     selected: CompanionTab,
+    isMonitorActive: Boolean,
     onSelect: (CompanionTab) -> Unit
 ) {
     Column(
@@ -1169,6 +1188,7 @@ private fun FrostedBottomNavBar(
         ) {
             CompanionTab.entries.forEach { tab ->
                 val isSelected = tab == selected
+                val showMonitorGlow = tab == CompanionTab.MONITOR && isMonitorActive && !isSelected
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1179,17 +1199,21 @@ private fun FrostedBottomNavBar(
                         .clickable { onSelect(tab) }
                         .padding(vertical = 7.dp)
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (isSelected) Color.White else Color.White.copy(alpha = 0.50f),
-                        modifier = Modifier.size(20.dp)
+                    NavTabIcon(
+                        tab = tab,
+                        isSelected = isSelected,
+                        showGradientGlow = showMonitorGlow,
+                        size = 20.dp
                     )
                     Text(
                         text = tab.label,
-                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.50f),
+                        color = when {
+                            isSelected -> Color.White
+                            showMonitorGlow -> Color(0xFFBAE6FD)
+                            else -> Color.White.copy(alpha = 0.50f)
+                        },
                         fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        fontWeight = if (isSelected || showMonitorGlow) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
             }
@@ -1200,6 +1224,7 @@ private fun FrostedBottomNavBar(
 @Composable
 private fun FrostedLandscapeNavRail(
     selected: CompanionTab,
+    isMonitorActive: Boolean,
     onSelect: (CompanionTab) -> Unit
 ) {
     Row(modifier = Modifier.fillMaxHeight()) {
@@ -1214,6 +1239,7 @@ private fun FrostedLandscapeNavRail(
         ) {
             CompanionTab.entries.forEach { tab ->
                 val isSelected = tab == selected
+                val showMonitorGlow = tab == CompanionTab.MONITOR && isMonitorActive && !isSelected
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1224,17 +1250,21 @@ private fun FrostedLandscapeNavRail(
                         .clickable { onSelect(tab) }
                         .padding(vertical = 8.dp)
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (isSelected) Color.White else Color.White.copy(alpha = 0.50f),
-                        modifier = Modifier.size(19.dp)
+                    NavTabIcon(
+                        tab = tab,
+                        isSelected = isSelected,
+                        showGradientGlow = showMonitorGlow,
+                        size = 19.dp
                     )
                     Text(
                         text = tab.label,
-                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.50f),
+                        color = when {
+                            isSelected -> Color.White
+                            showMonitorGlow -> Color(0xFFBAE6FD)
+                            else -> Color.White.copy(alpha = 0.50f)
+                        },
                         fontSize = 9.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        fontWeight = if (isSelected || showMonitorGlow) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
             }
@@ -1246,6 +1276,135 @@ private fun FrostedLandscapeNavRail(
                 .background(Color.White.copy(alpha = 0.08f))
         )
     }
+}
+
+@Composable
+private fun NavTabIcon(
+    tab: CompanionTab,
+    isSelected: Boolean,
+    showGradientGlow: Boolean,
+    size: Dp
+) {
+    if (!showGradientGlow) {
+        Icon(
+            imageVector = tab.icon,
+            contentDescription = tab.label,
+            tint = if (isSelected) Color.White else Color.White.copy(alpha = 0.50f),
+            modifier = Modifier.size(size)
+        )
+        return
+    }
+
+    val transition = rememberInfiniteTransition(label = "monitorIconGlow")
+    val angleDeg by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "glowAngle"
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0.68f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "glowPulse"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .drawBehind {
+                val rad = Math.toRadians(angleDeg.toDouble())
+                val orbit = this.size.maxDimension * 0.22f
+                val ox = (cos(rad) * orbit).toFloat()
+                val oy = (sin(rad) * orbit).toFloat()
+                val haloRadius = this.size.maxDimension * 0.92f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF38BDF8).copy(alpha = 0.42f * pulse),
+                            Color.Transparent
+                        ),
+                        center = Offset(center.x - ox, center.y - oy),
+                        radius = haloRadius
+                    ),
+                    radius = haloRadius,
+                    center = Offset(center.x - ox, center.y - oy)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFE879F9).copy(alpha = 0.36f * pulse),
+                            Color.Transparent
+                        ),
+                        center = Offset(center.x + ox, center.y + oy),
+                        radius = haloRadius
+                    ),
+                    radius = haloRadius,
+                    center = Offset(center.x + ox, center.y + oy)
+                )
+            }
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .size(size)
+                    .alpha(0.85f * pulse)
+                    .blur(radius = 3.5.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = monitorOutlineGradient(angleDeg, this.size),
+                            blendMode = BlendMode.SrcIn
+                        )
+                    }
+            )
+        }
+        Icon(
+            imageVector = tab.icon,
+            contentDescription = tab.label,
+            tint = Color.White,
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = monitorOutlineGradient(angleDeg, this.size),
+                        blendMode = BlendMode.SrcIn
+                    )
+                }
+        )
+    }
+}
+
+private fun monitorOutlineGradient(angleDeg: Float, size: Size): Brush {
+    val rad = Math.toRadians(angleDeg.toDouble())
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val halfDiag = size.maxDimension * 0.72f
+    val dx = (cos(rad) * halfDiag).toFloat()
+    val dy = (sin(rad) * halfDiag).toFloat()
+    return Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF38BDF8),
+            Color(0xFF818CF8),
+            Color(0xFFE879F9),
+            Color(0xFF34D399)
+        ),
+        start = Offset(cx - dx, cy - dy),
+        end = Offset(cx + dx, cy + dy)
+    )
 }
 
 private fun hasCameraPermission(context: Context): Boolean {
