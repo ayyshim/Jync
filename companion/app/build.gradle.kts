@@ -7,17 +7,48 @@ android {
     namespace = "dev.jync.companion"
     compileSdk = 35
 
+    val jyncVersion = (findProperty("jyncVersion") as String?)
+        ?: System.getenv("JYNC_VERSION")
+        ?: "0.1.0"
+    val jyncVersionCode = ((findProperty("jyncVersionCode") as String?)
+        ?: System.getenv("JYNC_VERSION_CODE"))?.toIntOrNull() ?: 1
+    val enableSplitApks = ((findProperty("jyncSplitApks") as String?)
+        ?: System.getenv("JYNC_SPLIT_APKS"))?.toBoolean() == true
+
     defaultConfig {
         applicationId = "dev.jync.companion"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = jyncVersionCode
+        versionName = jyncVersion.removePrefix("v")
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = enableSplitApks
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
