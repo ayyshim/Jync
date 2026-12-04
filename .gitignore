@@ -1,4 +1,5 @@
 # macOS & Xcode
+.vscode/
 .DS_Store
 *.xcodeproj/xcuserdata/
 *.xcworkspace/xcuserdata/
