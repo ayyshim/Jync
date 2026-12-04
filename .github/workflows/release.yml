@@ -115,7 +115,7 @@ jobs:
 
   build-macos:
     needs: prepare-release
-    runs-on: macos-14
+    runs-on: [self-hosted, mac]
     steps:
       - uses: actions/checkout@v4
 
@@ -132,6 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JYNC_VERSION: ${{ needs.prepare-release.outputs.version }}
+          JYNC_SIGN_IDENTITY: '-'
           APPLE_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}

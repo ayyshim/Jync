@@ -67,7 +67,7 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
 EOF
 
 SIGN_ID="${JYNC_SIGN_IDENTITY:-Jync Local Dev}"
-if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$SIGN_ID\""; then
+if [ "$SIGN_ID" != "-" ] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$SIGN_ID\""; then
     echo "Signing $APP_DIR with persistent certificate \"$SIGN_ID\" (preserves Accessibility & Screen Recording permissions)..."
     codesign --force --deep --sign "$SIGN_ID" \
         --requirements "=designated => identifier \"dev.jync.macos.app\" and certificate leaf[subject.CN] = \"$SIGN_ID\"" \
