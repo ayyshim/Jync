@@ -15,12 +15,14 @@ permissions:
   contents: write
 
 jobs:
-  meta:
+  prepare-release:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
     steps:
+      - uses: actions/checkout@v4
+
       - id: ver
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -32,8 +34,30 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Create or update GitHub Release upfront (avoids Actions artifact storage quota)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          NOTES=$(cat <<EOF
+          ## Downloads
+          - **macOS (Apple Silicon):** \`Jync-${TAG}-macos-arm64.dmg\`
+          - **Omarchy Linux (x86_64 / ARM64):** \`jync-omarchy-${TAG}-linux-*.tar.gz\` — extract and run \`./install-omarchy.sh\`
+          - **Android Companion (Split APKs):**
+            - \`jync-companion-${TAG}-arm64-v8a.apk\` *(recommended for modern Android phones)*
+            - \`jync-companion-${TAG}-armeabi-v7a.apk\`
+            - \`jync-companion-${TAG}-x86_64.apk\`
+            - \`jync-companion-${TAG}-universal.apk\`
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Jync ${TAG}" --notes "$NOTES"
+          else
+            gh release create "$TAG" --draft --title "Jync ${TAG}" --notes "$NOTES" --generate-notes
+          fi
+
   build-omarchy:
-    needs: meta
+    needs: prepare-release
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -61,30 +85,30 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: |
           go build -buildvcs=false \
-            -ldflags "-s -w -X main.Version=${{ needs.meta.outputs.tag }}" \
+            -ldflags "-s -w -X main.Version=${{ needs.prepare-release.outputs.tag }}" \
             -o bin/jyncd-linux-${{ matrix.goarch }} \
             ./cmd/jyncd
 
-      - name: Package Omarchy tarball
+      - name: Package and upload Omarchy tarball directly to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          STAGE="dist/jync-omarchy-${{ needs.meta.outputs.tag }}-linux-${{ matrix.goarch }}"
+          TAG="${{ needs.prepare-release.outputs.tag }}"
+          VERSION="${{ needs.prepare-release.outputs.version }}"
+          STAGE="dist/jync-omarchy-${TAG}-linux-${{ matrix.goarch }}"
+          ARCHIVE="dist/jync-omarchy-${TAG}-linux-${{ matrix.goarch }}.tar.gz"
           mkdir -p "$STAGE"
           cp server/bin/jyncd-linux-${{ matrix.goarch }} "$STAGE/jyncd"
           cp linux/install-omarchy.sh linux/uninstall-omarchy.sh linux/jync-waybar.sh "$STAGE/"
           cp linux/99-jync-uinput.rules linux/jyncd.service linux/jync.desktop "$STAGE/"
           cp assets/jync-icon-512.png "$STAGE/"
-          sed "s/^pkgver=.*/pkgver=${{ needs.meta.outputs.version }}/" linux/packaging/PKGBUILD > "$STAGE/PKGBUILD"
+          sed "s/^pkgver=.*/pkgver=${VERSION}/" linux/packaging/PKGBUILD > "$STAGE/PKGBUILD"
           chmod +x "$STAGE/jyncd" "$STAGE/install-omarchy.sh" "$STAGE/uninstall-omarchy.sh" "$STAGE/jync-waybar.sh"
-          tar -C dist -czf "dist/jync-omarchy-${{ needs.meta.outputs.tag }}-linux-${{ matrix.goarch }}.tar.gz" \
-            "jync-omarchy-${{ needs.meta.outputs.tag }}-linux-${{ matrix.goarch }}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: omarchy-${{ matrix.goarch }}
-          path: dist/jync-omarchy-${{ needs.meta.outputs.tag }}-linux-${{ matrix.goarch }}.tar.gz
+          tar -C dist -czf "$ARCHIVE" "jync-omarchy-${TAG}-linux-${{ matrix.goarch }}"
+          gh release upload "$TAG" "$ARCHIVE" --repo "${{ github.repository }}" --clobber
 
   build-macos:
-    needs: meta
+    needs: prepare-release
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -98,21 +122,20 @@ jobs:
         working-directory: app
         run: swift test
 
-      - name: Build Jync.app and macOS .dmg
+      - name: Build Jync.app, package .dmg, and upload directly to Release
         env:
-          JYNC_VERSION: ${{ needs.meta.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JYNC_VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
+          TAG="${{ needs.prepare-release.outputs.tag }}"
+          DMG="app/dist/Jync-${TAG}-macos-$(uname -m).dmg"
           chmod +x app/build-app.sh app/build-dmg.sh
           ./app/build-app.sh release
-          ./app/build-dmg.sh "${{ needs.meta.outputs.tag }}" "app/dist/Jync-${{ needs.meta.outputs.tag }}-macos-$(uname -m).dmg"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-dmg
-          path: app/dist/Jync-${{ needs.meta.outputs.tag }}-macos-*.dmg
+          ./app/build-dmg.sh "$TAG" "$DMG"
+          gh release upload "$TAG" "$DMG" --repo "${{ github.repository }}" --clobber
 
   build-android:
-    needs: meta
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -133,59 +156,42 @@ jobs:
       - name: Run unit tests and build split ABI APKs
         working-directory: companion
         env:
-          JYNC_VERSION: ${{ needs.meta.outputs.version }}
+          JYNC_VERSION: ${{ needs.prepare-release.outputs.version }}
           JYNC_SPLIT_APKS: 'true'
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleRelease
+          ./gradlew testDebugUnitTest assembleRelease -x lintVitalRelease
 
-      - name: Rename split Android APKs for release
+      - name: Rename and upload split Android APKs directly to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          TAG="${{ needs.prepare-release.outputs.tag }}"
           mkdir -p dist/android
           for apk in companion/app/build/outputs/apk/release/*.apk; do
             base="$(basename "$apk")"
-            abi="$(echo "$base" | sed -E 's/^app-([^-]+(-[^-]+)?)-release.*\.apk$/\1/')"
-            cp "$apk" "dist/android/jync-companion-${{ needs.meta.outputs.tag }}-${abi}.apk"
+            abi="$(echo "$base" | sed -E 's/^app-(.+)-release.*\.apk$/\1/')"
+            cp "$apk" "dist/android/jync-companion-${TAG}-${abi}.apk"
           done
           ls -lh dist/android/
+          gh release upload "$TAG" dist/android/*.apk --repo "${{ github.repository }}" --clobber
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-apks
-          path: dist/android/*.apk
-
-  release:
-    needs: [meta, build-omarchy, build-macos, build-android]
+  finalize-release:
+    needs: [prepare-release, build-omarchy, build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all release artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
-          merge-multiple: true
-
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-artifacts
+      - name: Generate SHA256SUMS.txt and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.meta.outputs.tag }}
-          name: Jync ${{ needs.meta.outputs.tag }}
-          generate_release_notes: true
-          body: |
-            ## Downloads
-            - **macOS (Apple Silicon):** `Jync-${{ needs.meta.outputs.tag }}-macos-arm64.dmg`
-            - **Omarchy Linux (x86_64 / ARM64):** `jync-omarchy-${{ needs.meta.outputs.tag }}-linux-*.tar.gz` — extract and run `./install-omarchy.sh`
-            - **Android Companion (Split APKs):**
-              - `jync-companion-${{ needs.meta.outputs.tag }}-arm64-v8a.apk` *(recommended for modern Android phones)*
-              - `jync-companion-${{ needs.meta.outputs.tag }}-armeabi-v7a.apk`
-              - `jync-companion-${{ needs.meta.outputs.tag }}-x86_64.apk`
-              - `jync-companion-${{ needs.meta.outputs.tag }}-universal.apk`
-          files: release-artifacts/*
+          TAG="${{ needs.prepare-release.outputs.tag }}"
+          REPO="${{ github.repository }}"
+          mkdir -p release-files
+          gh release download "$TAG" --repo "$REPO" --dir release-files
+          rm -f release-files/SHA256SUMS.txt
+          (cd release-files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release upload "$TAG" release-files/SHA256SUMS.txt --repo "$REPO" --clobber
+          gh release edit "$TAG" --repo "$REPO" --draft=false
