@@ -3,6 +3,30 @@
   <h1>Jync</h1>
   <p><strong>Open-source macOS &amp; Omarchy Linux ↔ Unrooted Android Continuity Suite</strong></p>
   <p>Zero root · Zero <code>scrcpy</code> · Zero APK repacking · Ultra-low-latency Direct LAN UDP/WebSocket + Wireless ADB</p>
+
+  <p>
+    <a href="https://github.com/ayyshim/jync/releases/latest">
+      <img src="https://img.shields.io/github/v/release/ayyshim/jync?style=flat-square&logo=github&label=version&color=38BDF8" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/ayyshim/jync/actions/workflows/release.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/ayyshim/jync/release.yml?style=flat-square&logo=githubactions&logoColor=white&label=release%20build" alt="Release Build Status" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="MIT License" />
+    </a>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/macOS-13%2B%20(Apple%20Silicon)-1F2937?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+ Apple Silicon" />
+    <img src="https://img.shields.io/badge/Omarchy%20Linux-Arch%20%2B%20Hyprland-1793D1?style=flat-square&logo=archlinux&logoColor=white" alt="Omarchy Linux Arch + Hyprland" />
+    <img src="https://img.shields.io/badge/Android-11%2B%20(Unrooted)-3DDC84?style=flat-square&logo=android&logoColor=0B1220" alt="Android 11+ Unrooted" />
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Go-jyncd-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
+    <img src="https://img.shields.io/badge/Swift-SwiftUI%20%2B%20Metal-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift" />
+    <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
+  </p>
 </div>
 
 ---
