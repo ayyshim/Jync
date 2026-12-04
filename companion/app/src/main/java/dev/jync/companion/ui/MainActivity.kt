@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun JyncCompanionApp() {
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(CompanionTab.STATUS.index) }
+    var deckFromMonitor by rememberSaveable { mutableStateOf(false) }
     val selectedTab = CompanionTab.entries.firstOrNull { it.index == selectedTabIndex } ?: CompanionTab.STATUS
 
     val isConnected by MuxServer.isConnected.collectAsState()
@@ -201,6 +202,25 @@ private fun JyncCompanionApp() {
     val macDisplayState by MacDisplayStore.state.collectAsState()
     val lanUdpReady by LanDirectClient.udpReady.collectAsState()
     val lanRttMs by LanDirectClient.lanRttMs.collectAsState()
+
+    LaunchedEffect(macDisplayState.active) {
+        if (!macDisplayState.active) {
+            deckFromMonitor = false
+        }
+    }
+
+    val openDeckFromMonitor: () -> Unit = {
+        deckFromMonitor = true
+        selectedTabIndex = CompanionTab.PAD.index
+    }
+    val returnToMonitor: (() -> Unit)? = if (deckFromMonitor && macDisplayState.active) {
+        {
+            deckFromMonitor = false
+            selectedTabIndex = CompanionTab.MONITOR.index
+        }
+    } else {
+        null
+    }
 
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -237,12 +257,15 @@ private fun JyncCompanionApp() {
                 // Landscape Trackpad: 100% edge-to-edge (no side rail, no wasted cutout padding;
                 // safe-area utility strip uses the cutout edge cleanly above/below the camera hole)
                 Box(modifier = Modifier.fillMaxSize()) {
-                    MacTrackpadScreen()
+                    MacTrackpadScreen(
+                        startInDeckOnly = deckFromMonitor,
+                        onReturnToMonitor = returnToMonitor
+                    )
                 }
             } else if (selectedTab == CompanionTab.MONITOR && macDisplayState.active) {
-                // Active Mac Monitor in landscape: 100% edge-to-edge full-screen display!
+                // Active Monitor in landscape: 100% edge-to-edge full-screen display!
                 Box(modifier = Modifier.fillMaxSize()) {
-                    MacMonitorScreen()
+                    MacMonitorScreen(onOpenDeck = openDeckFromMonitor)
                 }
             } else {
                 // Other Landscape tabs keep the slim frosted left rail
@@ -253,7 +276,10 @@ private fun JyncCompanionApp() {
                 ) {
                     FrostedLandscapeNavRail(
                         selected = selectedTab,
-                        onSelect = { selectedTabIndex = it.index }
+                        onSelect = {
+                            if (it != CompanionTab.PAD) deckFromMonitor = false
+                            selectedTabIndex = it.index
+                        }
                     )
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -265,7 +291,10 @@ private fun JyncCompanionApp() {
                             screenStreaming = screenStreaming,
                             lanUdpReady = lanUdpReady,
                             lanRttMs = lanRttMs,
-                            cameraState = cameraState
+                            cameraState = cameraState,
+                            startPadInDeckOnly = deckFromMonitor,
+                            onOpenDeckFromMonitor = openDeckFromMonitor,
+                            onReturnToMonitor = returnToMonitor
                         )
                     }
                 }
@@ -286,13 +315,19 @@ private fun JyncCompanionApp() {
                         screenStreaming = screenStreaming,
                         lanUdpReady = lanUdpReady,
                         lanRttMs = lanRttMs,
-                        cameraState = cameraState
+                        cameraState = cameraState,
+                        startPadInDeckOnly = deckFromMonitor,
+                        onOpenDeckFromMonitor = openDeckFromMonitor,
+                        onReturnToMonitor = returnToMonitor
                     )
                 }
 
                 FrostedBottomNavBar(
                     selected = selectedTab,
-                    onSelect = { selectedTabIndex = it.index }
+                    onSelect = {
+                        if (it != CompanionTab.PAD) deckFromMonitor = false
+                        selectedTabIndex = it.index
+                    }
                 )
             }
         }
@@ -308,7 +343,10 @@ private fun TabStageContent(
     screenStreaming: Boolean,
     lanUdpReady: Boolean,
     lanRttMs: Long,
-    cameraState: ContinuityCameraState
+    cameraState: ContinuityCameraState,
+    startPadInDeckOnly: Boolean = false,
+    onOpenDeckFromMonitor: (() -> Unit)? = null,
+    onReturnToMonitor: (() -> Unit)? = null
 ) {
     when (selectedTab) {
         CompanionTab.STATUS -> StatusStageView(
@@ -320,9 +358,12 @@ private fun TabStageContent(
             lanRttMs = lanRttMs
         )
         CompanionTab.DECK -> DeckTabScreen(isConnected = isConnected)
-        CompanionTab.MONITOR -> MacMonitorScreen()
+        CompanionTab.MONITOR -> MacMonitorScreen(onOpenDeck = onOpenDeckFromMonitor)
         CompanionTab.CAMERA -> ContinuityCameraStudioView(cameraState = cameraState)
-        CompanionTab.PAD -> MacTrackpadScreen()
+        CompanionTab.PAD -> MacTrackpadScreen(
+            startInDeckOnly = startPadInDeckOnly,
+            onReturnToMonitor = onReturnToMonitor
+        )
     }
 }
 

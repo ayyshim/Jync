@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddToQueue
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -80,6 +81,7 @@ import kotlin.math.roundToInt
 @Composable
 fun MacMonitorScreen(
     onExitFullscreenMonitor: (() -> Unit)? = null,
+    onOpenDeck: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -321,6 +323,38 @@ fun MacMonitorScreen(
                                         }
                                     }
                                 }
+                        )
+                    }
+                }
+
+                // Bottom-left floating Deck shortcut on top of the monitor view
+                if (onOpenDeck != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 10.dp, bottom = 10.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xC2070B14))
+                            .border(1.dp, Color(0x6638BDF8), CircleShape)
+                            .clickable {
+                                haptics.click()
+                                onOpenDeck()
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Apps,
+                            contentDescription = "Open Deck",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Deck",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

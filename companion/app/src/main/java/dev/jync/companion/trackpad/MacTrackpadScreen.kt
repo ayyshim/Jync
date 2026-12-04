@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Battery2Bar
@@ -158,7 +159,11 @@ private enum class LandscapeSplitMode(
  * - Landscape mode: 70% Trackpad (left) + 30% scrollable 3-per-row Deck grid (right).
  */
 @Composable
-fun MacTrackpadScreen(modifier: Modifier = Modifier) {
+fun MacTrackpadScreen(
+    startInDeckOnly: Boolean = false,
+    onReturnToMonitor: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
@@ -189,8 +194,18 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     var inputText by remember { mutableStateOf("") }
     var lastGestureLabel by remember { mutableStateOf("1F Move/Drag · 2F Scroll/Pinch · Top Bar = Spaces") }
     var threeFingerMode by remember { mutableStateOf(ThreeFingerMode.OFF) }
-    var showPortraitDeckOverlay by remember { mutableStateOf(false) }
-    var splitModeName by rememberSaveable { mutableStateOf(LandscapeSplitMode.SPLIT_70_30.name) }
+    var showPortraitDeckOverlay by remember { mutableStateOf(startInDeckOnly) }
+    var splitModeName by rememberSaveable {
+        mutableStateOf(
+            if (startInDeckOnly) LandscapeSplitMode.DECK_100.name else LandscapeSplitMode.SPLIT_70_30.name
+        )
+    }
+    LaunchedEffect(startInDeckOnly) {
+        if (startInDeckOnly) {
+            splitModeName = LandscapeSplitMode.DECK_100.name
+            showPortraitDeckOverlay = true
+        }
+    }
     val splitMode = remember(splitModeName) {
         LandscapeSplitMode.entries.firstOrNull { it.name == splitModeName } ?: LandscapeSplitMode.SPLIT_70_30
     }
@@ -230,6 +245,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     if (isLandscape) {
         val battery = rememberBatteryTelemetry()
         val density = LocalDensity.current
@@ -247,7 +263,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
         val deckWeight = if (splitMode == LandscapeSplitMode.SPLIT_70_30) 0.30f else 1f
 
         Row(
-            modifier = modifier
+            modifier = Modifier
                 .fillMaxSize()
                 .padding(
                     start = if (hasLeftCutout) 4.dp else 8.dp,
@@ -462,7 +478,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
     } else {
         // Portrait Mode: Large Multi-Touch Trackpad with Press-and-Hold Deck Overlay
         Column(
-            modifier = modifier
+            modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -770,6 +786,39 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+
+    // Floating Back-to-Monitor pill when opened from the active Monitor view
+    if (onReturnToMonitor != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 14.dp, bottom = 14.dp)
+                .clip(CircleShape)
+                .background(Color(0xE0071220))
+                .border(1.dp, Color(0xFF38BDF8), CircleShape)
+                .clickable {
+                    haptics.click()
+                    onReturnToMonitor()
+                }
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back to Monitor",
+                tint = Color(0xFF38BDF8),
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = "Back to Monitor",
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
     }
 
     windowPickerBundleId?.let { bundleId ->
