@@ -302,8 +302,17 @@ private struct LuminousSidebarRail: View {
             HStack(spacing: 10) {
                 JyncButterflyLogo(size: 32, showTile: true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Jync")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                    HStack(spacing: 6) {
+                        Text("Jync")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                        Text(appVersionLabel)
+                            .font(.system(size: 10, weight: .semibold).monospaced())
+                            .foregroundColor(.cyan.opacity(0.95))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.cyan.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
                     Text("Continuity")
                         .font(.system(size: 11))
                         .foregroundColor(.white.opacity(0.55))
@@ -445,6 +454,16 @@ private struct LuminousSidebarRail: View {
             }
         }
         .background(Color.black.opacity(0.32))
+    }
+
+    private var appVersionLabel: String {
+        if let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !raw.isEmpty {
+            return raw.hasPrefix("v") ? raw : "v\(raw)"
+        }
+        if let cur = adb.updateStatus?.currentVersion, !cur.isEmpty {
+            return cur.hasPrefix("v") ? cur : "v\(cur)"
+        }
+        return "v0.1.0"
     }
 
     private var updateButtonTitle: String {

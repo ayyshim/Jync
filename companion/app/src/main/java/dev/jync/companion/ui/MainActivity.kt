@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -522,8 +523,15 @@ private fun StatusStageView(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        val appVersion = remember(context) {
+            runCatching {
+                val v = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                if (v.isNullOrBlank()) "v0.1.0" else if (v.startsWith("v")) v else "v$v"
+            }.getOrDefault("v0.1.0")
+        }
+
         Text(
-            text = if (isConnected) peerName else "Listening for Mac",
+            text = if (isConnected) peerName else "Listening for Host",
             color = Color.White,
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
@@ -531,7 +539,17 @@ private fun StatusStageView(
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = "Jync Companion · $appVersion",
+            color = Color(0xFF38BDF8).copy(alpha = 0.85f),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Floating Status Pill (non-boxy)
         Row(

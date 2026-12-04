@@ -149,7 +149,7 @@
       <path d="M268 244 C296 168 354 124 398 136 C426 144 424 198 394 238 C370 270 320 274 268 260 Z" fill="url(#wr)"/>
       <path d="M268 274 C314 278 368 294 374 338 C378 368 348 382 320 366 C294 352 276 316 268 282 Z" fill="url(#wr)" fill-opacity=".75"/>
     </svg>
-    <div><h1>Jync</h1><small>Omarchy Continuity</small></div>
+    <div><h1>Jync <span class="badge mono" id="appVerBadge" style="color:var(--cyan);font-size:10px;vertical-align:middle">v0.1.0</span></h1><small>Omarchy Continuity</small></div>
   </div>
 
   <nav>
@@ -557,6 +557,11 @@ function renderUpdateStatus(u) {
   const meta = document.getElementById('updMeta');
   const msg = document.getElementById('updMsg');
   const sideBtn = document.getElementById('sidebarUpdBtn');
+  const verBadge = document.getElementById('appVerBadge');
+  if (verBadge && u && u.currentVersion) {
+    verBadge.textContent = u.currentVersion.startsWith('v') || u.currentVersion === 'dev'
+      ? u.currentVersion : ('v' + u.currentVersion);
+  }
   if (!meta || !u) return;
   const abi = u.androidAbi ? ` · Android ABI: ${u.androidAbi}` : '';
   const lat = u.latestVersion ? ` → Latest: ${u.latestVersion}` : '';
