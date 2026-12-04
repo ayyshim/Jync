@@ -165,6 +165,7 @@
   <div class="footer">
     <div><span class="dot" id="connDot"></span><strong id="connTitle">Not Connected</strong></div>
     <div style="color:var(--muted);margin-top:4px" class="mono" id="connSub">jyncd :27186</div>
+    <button class="btn" id="sidebarUpdBtn" style="width:100%;margin-top:10px" onclick="document.querySelector('[data-tab=devices]').click();checkUpdates()">Check Updates</button>
   </div>
 </aside>
 
@@ -195,6 +196,21 @@
       </div>
       <div class="mono" id="pairFeedback" style="margin-top:10px;color:var(--cyan)"></div>
       <div id="discoveredList" style="margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <div class="row between" style="margin-bottom:10px">
+        <div>
+          <strong>Updates (Omarchy + Android Companion)</strong>
+          <div class="mono" style="color:var(--muted);margin-top:4px" id="updMeta">Current: checking…</div>
+        </div>
+        <button class="btn" onclick="checkUpdates()">Check for Updates</button>
+      </div>
+      <div class="row">
+        <button class="btn primary" id="updBothBtn" onclick="applyUpdate('both')">Update Both</button>
+        <button class="btn" id="updDeskBtn" onclick="applyUpdate('desktop')">Update Omarchy App</button>
+        <button class="btn" id="updAndBtn" onclick="applyUpdate('companion')">Update Android APK</button>
+      </div>
+      <div class="mono" id="updMsg" style="margin-top:10px;color:var(--cyan)"></div>
     </div>
   </section>
 
@@ -521,8 +537,54 @@ function connectScreenWS() {
   canvas.onpointerup = e => { dragging = false; sendTouch(1, e); };
 }
 
+async function checkUpdates() {
+  const msg = document.getElementById('updMsg');
+  msg.style.color = 'var(--cyan)';
+  msg.textContent = 'Checking GitHub Releases…';
+  const u = await fetch('/api/update/check').then(r => r.json()).catch(() => null);
+  if (u) renderUpdateStatus(u);
+}
+
+async function applyUpdate(target) {
+  const msg = document.getElementById('updMsg');
+  msg.style.color = 'var(--cyan)';
+  msg.textContent = `Starting update (${target})…`;
+  const u = await post('/api/update/apply', { target });
+  if (u) renderUpdateStatus(u.status || u);
+}
+
+function renderUpdateStatus(u) {
+  const meta = document.getElementById('updMeta');
+  const msg = document.getElementById('updMsg');
+  const sideBtn = document.getElementById('sidebarUpdBtn');
+  if (!meta || !u) return;
+  const abi = u.androidAbi ? ` · Android ABI: ${u.androidAbi}` : '';
+  const lat = u.latestVersion ? ` → Latest: ${u.latestVersion}` : '';
+  meta.textContent = `Current: ${u.currentVersion || 'dev'}${lat}${abi}`;
+  if (u.error) {
+    msg.style.color = '#fda4af';
+    msg.textContent = u.error;
+  } else if (u.message) {
+    msg.style.color = u.stage === 'done' ? 'var(--emerald)' : 'var(--cyan)';
+    msg.textContent = u.message;
+  }
+  const busy = !!u.inProgress;
+  ['updBothBtn', 'updDeskBtn', 'updAndBtn'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = busy;
+  });
+  if (sideBtn) {
+    sideBtn.textContent = u.updateAvailable ? `Update Available (${u.latestVersion})` : (busy ? 'Updating…' : 'Check Updates');
+    sideBtn.className = u.updateAvailable ? 'btn primary' : 'btn';
+  }
+}
+
 refreshAll();
-setInterval(refreshAll, 2500);
+checkUpdates();
+setInterval(() => {
+  refreshAll();
+  fetch('/api/update/status').then(r => r.json()).then(renderUpdateStatus).catch(() => {});
+}, 2500);
 </script>
 </body>
 </html>

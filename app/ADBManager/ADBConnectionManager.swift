@@ -3,6 +3,22 @@ import AppKit
 import Combine
 import Multiplexer
 
+public struct JyncUpdateStatus: Codable, Equatable, Sendable {
+    public let repo: String?
+    public let currentVersion: String
+    public let latestVersion: String?
+    public let updateAvailable: Bool
+    public let releaseUrl: String?
+    public let desktopAssetName: String?
+    public let androidAssetName: String?
+    public let androidAbi: String?
+    public let androidConnected: Bool
+    public let inProgress: Bool
+    public let stage: String
+    public let message: String?
+    public let error: String?
+}
+
 /// High-level connection lifecycle manager.
 ///
 /// Primary mode: supervises the local Go `jyncd` backend daemon (`http://127.0.0.1:27186`,
@@ -19,6 +35,7 @@ public final class ADBConnectionManager: ObservableObject {
     @Published public private(set) var isBackendRunning: Bool = false
     @Published public private(set) var transportMode: String = "disconnected" // "direct_lan", "adb_tunnel", "disconnected"
     @Published public private(set) var backendRttMs: Int?
+    @Published public private(set) var updateStatus: JyncUpdateStatus?
 
     public let localMuxPort: UInt16
     public let reverseFallbackPort: UInt16
@@ -365,6 +382,42 @@ public final class ADBConnectionManager: ObservableObject {
                 try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
                 if Task.isCancelled || !self.autoConnectEnabled || self.muxState == .connected { return }
                 await self.refreshDevices(autoConnect: true)
+            }
+        }
+    }
+
+    public func checkForUpdates() async {
+        guard let url = URL(string: "http://127.0.0.1:27186/api/update/check") else { return }
+        if let (data, _) = try? await URLSession.shared.data(from: url),
+           let decoded = try? JSONDecoder().decode(JyncUpdateStatus.self, from: data) {
+            updateStatus = decoded
+        }
+    }
+
+    public func refreshUpdateStatus() async {
+        guard let url = URL(string: "http://127.0.0.1:27186/api/update/status") else { return }
+        if let (data, _) = try? await URLSession.shared.data(from: url),
+           let decoded = try? JSONDecoder().decode(JyncUpdateStatus.self, from: data) {
+            updateStatus = decoded
+        }
+    }
+
+    public func applyUpdate(target: String = "both") async {
+        guard let url = URL(string: "http://127.0.0.1:27186/api/update/apply") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["target": target])
+        if let (data, _) = try? await URLSession.shared.data(for: req),
+           let decoded = try? JSONDecoder().decode(JyncUpdateStatus.self, from: data) {
+            updateStatus = decoded
+        }
+        // Poll live progress while updating
+        for _ in 0..<90 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await refreshUpdateStatus()
+            if updateStatus?.inProgress != true {
+                break
             }
         }
     }

@@ -295,6 +295,7 @@ private struct LuminousSidebarRail: View {
     @Binding var selected: ControlSection
     let isUnlocked: Bool
     @State private var hoveredSection: ControlSection?
+    @State private var showUpdatePopover: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -405,11 +406,55 @@ private struct LuminousSidebarRail: View {
                     .font(.system(size: 11).monospaced())
                     .foregroundColor(.white.opacity(0.50))
                     .lineLimit(1)
+
+                Button {
+                    showUpdatePopover = true
+                    Task { await adb.checkForUpdates() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: adb.updateStatus?.updateAvailable == true ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(updateButtonTitle)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .foregroundColor(adb.updateStatus?.updateAvailable == true ? .black : .white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(adb.updateStatus?.updateAvailable == true ? Color.cyan : Color.white.opacity(0.10))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+                .popover(isPresented: $showUpdatePopover, arrowEdge: .trailing) {
+                    UpdatePopoverView(adb: adb)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
+            .onAppear {
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await adb.checkForUpdates()
+                }
+            }
         }
         .background(Color.black.opacity(0.32))
+    }
+
+    private var updateButtonTitle: String {
+        if let st = adb.updateStatus {
+            if st.inProgress { return "Updating…" }
+            if st.updateAvailable, let latest = st.latestVersion {
+                return "Update (\(latest))"
+            }
+        }
+        return "Check Updates"
     }
 
     private var footerDotColor: Color {
@@ -436,6 +481,81 @@ private struct LuminousSidebarRail: View {
             return adb.isBackendRunning ? "ADB Tunnel · jyncd :27186" : (adb.activeDevice?.serial ?? "127.0.0.1:27183")
         }
         return adb.isBackendRunning ? "jyncd :27186 · Ready" : "Connect to unlock"
+    }
+}
+
+// MARK: - Self-Updater Popover (macOS Jync.app + Android Split APK)
+
+private struct UpdatePopoverView: View {
+    @ObservedObject var adb: ADBConnectionManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Jync Updates", systemImage: "arrow.down.circle.fill")
+                    .font(.system(size: 14, weight: .bold))
+                Spacer()
+                Button("Check") {
+                    Task { await adb.checkForUpdates() }
+                }
+                .controlSize(.small)
+                .disabled(adb.updateStatus?.inProgress == true)
+            }
+
+            if let st = adb.updateStatus {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Current: \(st.currentVersion)  →  Latest: \(st.latestVersion ?? "—")")
+                        .font(.system(size: 11).monospaced())
+                        .foregroundColor(.secondary)
+                    if let abi = st.androidAbi, !abi.isEmpty {
+                        Text("Android ABI: \(abi) (\(st.androidAssetName ?? "APK"))")
+                            .font(.system(size: 11).monospaced())
+                            .foregroundColor(.secondary)
+                    }
+                    if let err = st.error, !err.isEmpty {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundColor(.red)
+                    } else if let msg = st.message, !msg.isEmpty {
+                        Text(msg)
+                            .font(.system(size: 11))
+                            .foregroundColor(st.stage == "done" ? .green : .cyan)
+                    }
+                }
+
+                VStack(spacing: 7) {
+                    Button {
+                        Task { await adb.applyUpdate(target: "both") }
+                    } label: {
+                        Label("Update Mac + Companion", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(st.inProgress)
+
+                    HStack(spacing: 8) {
+                        Button("Mac App Only") {
+                            Task { await adb.applyUpdate(target: "desktop") }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .disabled(st.inProgress)
+
+                        Button("Companion Only") {
+                            Task { await adb.applyUpdate(target: "companion") }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .disabled(st.inProgress || !st.androidConnected)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } else {
+                Text("Checking GitHub Releases…")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(width: 310)
     }
 }
 
