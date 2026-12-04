@@ -7,6 +7,48 @@
 
 ---
 
+## Screenshots
+
+<div align="center">
+  <img src="assets/screenshots/control-center-monitor.png" alt="Jync Monitor — Extend & Live Multi-Monitor Arrangement" width="820" />
+  <p><em><strong>Monitor</strong> — Extend or mirror any display at 60fps with interactive drag-to-arrange live preview</em></p>
+</div>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/control-center-devices.png" alt="Jync Devices — Wireless ADB & Direct LAN UDP" />
+      <br /><sub><strong>Devices</strong> — Wireless ADB tunnel + Direct LAN UDP &amp; 1-click updates</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/control-center-apps.png" alt="Jync Apps & Screen Mirror" />
+      <br /><sub><strong>Apps &amp; Screen Mirror</strong> — Native per-app Android windows without <code>scrcpy</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/control-center-deck.png" alt="Jync Live App Deck" />
+      <br /><sub><strong>Live App Deck</strong> — Focus-synced app launcher &amp; multi-display window controls</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/control-center-trackpad.png" alt="Jync Trackpad & Gestures" />
+      <br /><sub><strong>Trackpad &amp; Gestures</strong> — 120Hz Direct LAN UDP multi-touch gestures</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/control-center-camera.png" alt="Jync Continuity Camera Studio" />
+      <br /><sub><strong>Continuity Camera</strong> — Hardware H.264 Android webcam with rotation &amp; torch</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/control-center-notifications.png" alt="Jync Two-Way Notifications" />
+      <br /><sub><strong>Notifications</strong> — Two-way Android ↔ desktop notification sync</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
 | Feature | macOS (13+) | Omarchy Linux (Arch + Hyprland) | Android Companion (11+) |
@@ -163,7 +205,7 @@ JYNC_SPLIT_APKS=true ./gradlew assembleRelease -x lintVitalRelease
 
 ```text
 jync/
-├── assets/                     # Jync Butterfly SVG, 512px PNG & macOS AppIcon.icns
+├── assets/                     # Jync Butterfly SVG, 512px PNG, macOS AppIcon.icns & README screenshots
 ├── protocol/                   # Shared 12-byte multiplexed wire protocol & schemas
 ├── server/                     # Go jyncd daemon (Direct LAN UDP/WS + ADB + Omarchy Linux host + Self-Updater)
 │   ├── cmd/jyncd/              # Unified daemon entrypoint (macOS & Linux)
