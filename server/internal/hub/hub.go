@@ -104,7 +104,9 @@ type Hub struct {
 	// UDP server socket
 	udpConn *net.UDPConn
 
-	seqCounter atomic.Uint32
+	seqCounter             atomic.Uint32
+	macDispDropWaitingIDR  atomic.Bool
+	macDispLastKFReqNano   atomic.Int64
 }
 
 func New(cfg Config) *Hub {
@@ -481,7 +483,7 @@ func (h *Hub) handleAndroidWS(w http.ResponseWriter, r *http.Request) {
 	h.closeLanWSConn()
 	ctx, cancel := context.WithCancel(context.Background())
 	sendCh := make(chan []byte, 128)
-	vidCh := make(chan []byte, 2) // ultra-tight Mac->Android video queue (max 1 config + 1 frame) to prevent latency buildup
+	vidCh := make(chan []byte, 6) // small jitter buffer that absorbs Wi-Fi bursts without breaking P-frame chains
 	h.lanWSMu.Lock()
 	h.lanWSConn = conn
 	h.lanWSSend = sendCh
@@ -677,14 +679,19 @@ func (h *Hub) forwardToMac(frame protocol.WireFrame) {
 func (h *Hub) forwardToAndroid(frame protocol.WireFrame) {
 	raw := frame.Encode()
 
-	// Dedicated low-latency droppable lane for Mac -> Android Display H.264 stream over Direct LAN WS!
+	// Dedicated low-latency lane for Host -> Android Display H.264 stream over Direct LAN WS.
+	// If a delta frame ever overflows under Wi-Fi congestion, skip remaining broken deltas and
+	// immediately request a clean IDR keyframe instead of stalling the H.264 decoder!
 	if frame.Channel == protocol.ChanMacDisplayVideo {
 		h.lanWSMu.Lock()
 		vidCh := h.lanWSVideo
 		h.lanWSMu.Unlock()
 		if vidCh != nil {
 			if frame.Type <= 0x03 {
-				// Preserve SPS/PPS (0x01/0x02) and IDR keyframes (0x03) by evicting oldest delta if full
+				if frame.Type == 0x03 {
+					h.macDispDropWaitingIDR.Store(false)
+				}
+				// Preserve SPS/PPS (0x01/0x02) and IDR keyframes (0x03) by evicting oldest if full
 				select {
 				case vidCh <- raw:
 				default:
@@ -698,10 +705,23 @@ func (h *Hub) forwardToAndroid(frame protocol.WireFrame) {
 					}
 				}
 			} else {
-				// Drop delta frame under backpressure to keep glass-to-glass latency ultra-low
+				if h.macDispDropWaitingIDR.Load() {
+					return
+				}
 				select {
 				case vidCh <- raw:
 				default:
+					// Queue saturated: drop broken P-frame chain and request immediate IDR recovery
+					h.macDispDropWaitingIDR.Store(true)
+					now := time.Now().UnixNano()
+					last := h.macDispLastKFReqNano.Load()
+					if now-last > int64(250*time.Millisecond) && h.macDispLastKFReqNano.CompareAndSwap(last, now) {
+						h.forwardToMac(protocol.WireFrame{
+							Channel: protocol.ChanControl,
+							Type:    protocol.CtrlMacDisplayKeyframe,
+							Payload: []byte("{}"),
+						})
+					}
 				}
 			}
 			return

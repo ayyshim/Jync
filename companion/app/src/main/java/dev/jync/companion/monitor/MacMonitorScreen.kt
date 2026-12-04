@@ -126,12 +126,10 @@ fun MacMonitorScreen(
     val phoneAspect = phoneLong / phoneShort
     val extendWidth = 1600
     val extendHeight = (((extendWidth / phoneAspect).roundToInt() + 8) / 16 * 16).coerceIn(640, 1088)
-    val targetFps = remember(context) {
-        val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
-        val hz = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
-        if (hz >= 110f) 120 else if (hz >= 85f) 90 else 60
-    }
-    val targetBitrate = if (targetFps >= 90) 12_000_000 else 8_000_000
+    // Stream at rock-solid 60fps @ 6 Mbps: avoids mixed-refresh-rate macOS virtual display stutter
+    // and keeps Wi-Fi TCP throughput well below saturation so frames never stall or drop P-frames.
+    val targetFps = 60
+    val targetBitrate = 6_000_000
 
     val physicalDisplays = state.displays.ifEmpty {
         listOf(

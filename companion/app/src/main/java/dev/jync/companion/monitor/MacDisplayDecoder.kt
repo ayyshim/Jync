@@ -208,7 +208,8 @@ object MacDisplayDecoder {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, 240)
             // Qualcomm Snapdragon / MediaTek / generic zero-reorder low-latency decoder hints
             format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
@@ -235,8 +236,8 @@ object MacDisplayDecoder {
                 ) {
                     if (myGen != codecGen || mc !== codec) return
                     try {
-                        // Present immediately on the very next vsync with zero frame-pacing delay!
-                        mc.releaseOutputBuffer(index, System.nanoTime())
+                        // Present immediately on SurfaceView without PTS frame-pacing delay
+                        mc.releaseOutputBuffer(index, true)
                     } catch (e: Exception) {
                         Log.w(TAG, "Async releaseOutputBuffer error: ${e.message}")
                         recoverDecoderLocked()

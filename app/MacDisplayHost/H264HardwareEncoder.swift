@@ -86,20 +86,18 @@ final class H264HardwareEncoder: @unchecked Sendable {
         }
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CAVLC)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: fps * 2))
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 2.0))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: fps))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: 1.0))
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitrate))
 
-        // Only apply DataRateLimits when hardware LowLatencyRateControl is unavailable,
-        // since combining both can disable low-latency RC on Apple Silicon.
-        if !useLowLatencyRC {
-            let bytesPerSec = max(bitrate / 6, 400_000)
-            VTSessionSetProperty(
-                session,
-                key: kVTCompressionPropertyKey_DataRateLimits,
-                value: [NSNumber(value: bytesPerSec), NSNumber(value: 1.0)] as CFArray
-            )
-        }
+        // Always bound peak burst bitrate (1.5x average) so rapid window drags on Wi-Fi never cause TCP spikes
+        let peakBytesPerSec = max((bitrate * 3) / 16, 400_000)
+        VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_DataRateLimits,
+            value: [NSNumber(value: peakBytesPerSec), NSNumber(value: 1.0)] as CFArray
+        )
+        _ = useLowLatencyRC
 
         VTCompressionSessionPrepareToEncodeFrames(session)
         self.session = session
