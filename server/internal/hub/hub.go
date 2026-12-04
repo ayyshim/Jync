@@ -1017,12 +1017,25 @@ func (h *Hub) handleADBPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Host string `json:"host"`
-		Port int    `json:"port"`
-		Code string `json:"code"`
+		Address string `json:"address"`
+		Host    string `json:"host"`
+		Port    int    `json:"port"`
+		Code    string `json:"code"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if req.Host == "" && req.Address != "" {
+		if host, portStr, err := net.SplitHostPort(strings.TrimSpace(req.Address)); err == nil {
+			req.Host = host
+			if p, err := strconv.Atoi(portStr); err == nil {
+				req.Port = p
+			}
+		}
+	}
+	if req.Host == "" || req.Port <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter IP:Port (e.g. 192.168.1.73:37123)"})
 		return
 	}
 	out, err := h.adb.Pair(r.Context(), req.Host, req.Port, req.Code)
@@ -1040,11 +1053,21 @@ func (h *Hub) handleADBConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Serial string `json:"serial"`
-		Host   string `json:"host"`
-		Port   int    `json:"port"`
+		Address string `json:"address"`
+		Serial  string `json:"serial"`
+		Host    string `json:"host"`
+		Port    int    `json:"port"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if req.Host == "" && req.Address != "" {
+		if host, portStr, err := net.SplitHostPort(strings.TrimSpace(req.Address)); err == nil {
+			req.Host = host
+			if p, err := strconv.Atoi(portStr); err == nil {
+				req.Port = p
+			}
+		}
+	}
 
 	h.mu.Lock()
 	h.autoConnect = true
