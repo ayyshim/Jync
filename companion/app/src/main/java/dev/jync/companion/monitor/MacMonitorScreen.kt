@@ -11,8 +11,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddToQueue
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -53,6 +52,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,12 +102,23 @@ fun MacMonitorScreen(
         }
     }
 
-    // Compute a crisp landscape Extend resolution matching the video canvas aspect ratio
-    // (accounting for the 58dp vertical bezel control strip so Extend fills edge-to-edge cleanly!)
-    val bezelStripWidth = 58.dp
-    val bezelStripPx = with(density) { bezelStripWidth.toPx() }
+    val layoutDirection = LocalLayoutDirection.current
+    val cutoutInsets = WindowInsets.displayCutout
+    val leftCutoutDp = with(density) { cutoutInsets.getLeft(density, layoutDirection).toDp() }
+    val rightCutoutDp = with(density) { cutoutInsets.getRight(density, layoutDirection).toDp() }
+    val hasLeftCutout = leftCutoutDp >= 12.dp
+    val hasRightCutout = !hasLeftCutout && rightCutoutDp >= 12.dp
+    val safeStripWidth = when {
+        hasLeftCutout -> leftCutoutDp.coerceAtLeast(44.dp)
+        hasRightCutout -> rightCutoutDp.coerceAtLeast(44.dp)
+        else -> 46.dp
+    }
+
+    // Compute a crisp landscape Extend resolution matching the exact full-screen video area
+    // up to the camera-cutout safe area strip (zero wasted pixels!).
+    val safeStripPx = with(density) { safeStripWidth.toPx() }
     val phoneMetrics = context.resources.displayMetrics
-    val phoneLong = (max(phoneMetrics.widthPixels, phoneMetrics.heightPixels) - bezelStripPx)
+    val phoneLong = (max(phoneMetrics.widthPixels, phoneMetrics.heightPixels) - safeStripPx)
         .coerceAtLeast(1080f)
     val phoneShort = min(phoneMetrics.widthPixels, phoneMetrics.heightPixels).coerceAtLeast(720).toFloat()
     val phoneAspect = phoneLong / phoneShort
@@ -317,132 +328,41 @@ fun MacMonitorScreen(
         }
 
         if (isLandscape) {
-            // LANDSCAPE: Full-height display + dedicated vertical bezel control rail (zero screen overlap!)
+            // LANDSCAPE: 100% full-screen video up to the camera-cutout safe area, with vertical
+            // controls (EXT / D1 / D2 above punch-hole; Touch/Lock + RTT + Stop below punch-hole).
+            val safeAreaStrip: @Composable () -> Unit = {
+                MonitorCutoutSafeAreaStrip(
+                    stripWidth = safeStripWidth,
+                    selectedTarget = selectedTarget,
+                    physicalDisplays = physicalDisplays,
+                    touchInteractive = touchInteractive,
+                    lanRttMs = lanRttMs,
+                    onSelectTarget = { launchTarget(it) },
+                    onToggleTouch = {
+                        haptics.click()
+                        touchInteractive = !touchInteractive
+                    },
+                    onStop = {
+                        haptics.dragStart()
+                        MacDisplayStore.stop()
+                        onExitFullscreenMonitor?.invoke()
+                    }
+                )
+            }
+
             Row(
                 modifier = modifier
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
+                if (hasLeftCutout) {
+                    safeAreaStrip()
+                }
+
                 videoStage(Modifier.weight(1f).fillMaxHeight())
 
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.12f))
-                )
-
-                // Vertical bezel strip: RTT, Extend, D1, D2..., Touch/Lock, Stop
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .width(bezelStripWidth)
-                        .fillMaxHeight()
-                        .background(Color(0xFF070910))
-                        .displayCutoutPadding()
-                        .padding(horizontal = 6.dp, vertical = 10.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    if (lanRttMs >= 0) {
-                        Text(
-                            text = "${lanRttMs}ms",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1
-                        )
-                    }
-
-                    MonitorBezelTile(
-                        label = "EXT",
-                        selected = selectedTarget == 0,
-                        accent = Color(0xFF818CF8),
-                        onClick = { launchTarget(0) }
-                    )
-
-                    for (disp in physicalDisplays) {
-                        MonitorBezelTile(
-                            label = "D${disp.index}",
-                            selected = selectedTarget == disp.index,
-                            accent = Color(0xFF38BDF8),
-                            onClick = { launchTarget(disp.index) }
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.65f)
-                            .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.14f))
-                    )
-
-                    // Interactive Touch vs View-Only Lock toggle
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (touchInteractive) Color(0x2B34D399) else Color(0x2BFBBF24))
-                            .border(
-                                1.dp,
-                                if (touchInteractive) Color(0xFF34D399) else Color(0xFFFBBF24),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                haptics.click()
-                                touchInteractive = !touchInteractive
-                            }
-                            .padding(vertical = 7.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (touchInteractive) Icons.Rounded.TouchApp else Icons.Rounded.Lock,
-                            contentDescription = if (touchInteractive) "Interactive Touch On" else "View-Only Locked",
-                            tint = if (touchInteractive) Color(0xFF34D399) else Color(0xFFFBBF24),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (touchInteractive) "Touch" else "Lock",
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f, fill = true))
-
-                    // Stop button
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xD8F43F5E))
-                            .clickable {
-                                haptics.dragStart()
-                                MacDisplayStore.stop()
-                                onExitFullscreenMonitor?.invoke()
-                            }
-                            .padding(vertical = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop Monitor",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Stop",
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                if (!hasLeftCutout) {
+                    safeAreaStrip()
                 }
             }
         } else {
@@ -800,6 +720,114 @@ private fun DisplayOptionCard(
     }
 }
 
+/**
+ * Occupies the landscape camera-cutout safe area edge cleanly:
+ * - Top half (above center punch-hole): Extend (`EXT`) + Mirror (`D1`, `D2`, ...)
+ * - Center gap: left clear for the front camera punch-hole
+ * - Bottom half (below center punch-hole): Interactive Touch/Lock toggle, RTT, and Stop
+ */
+@Composable
+private fun MonitorCutoutSafeAreaStrip(
+    stripWidth: androidx.compose.ui.unit.Dp,
+    selectedTarget: Int,
+    physicalDisplays: List<MacDisplayOption>,
+    touchInteractive: Boolean,
+    lanRttMs: Long,
+    onSelectTarget: (Int) -> Unit,
+    onToggleTouch: () -> Unit,
+    onStop: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .width(stripWidth)
+            .fillMaxHeight()
+            .background(Color.Black)
+            .padding(vertical = 8.dp, horizontal = 3.dp)
+    ) {
+        // Top half (above camera punch-hole): Display mode switcher (EXT / D1 / D2)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            MonitorBezelTile(
+                label = "EXT",
+                selected = selectedTarget == 0,
+                accent = Color(0xFF818CF8),
+                onClick = { onSelectTarget(0) }
+            )
+            for (disp in physicalDisplays.take(3)) {
+                MonitorBezelTile(
+                    label = "D${disp.index}",
+                    selected = selectedTarget == disp.index,
+                    accent = Color(0xFF38BDF8),
+                    onClick = { onSelectTarget(disp.index) }
+                )
+            }
+        }
+
+        // Bottom half (below camera punch-hole): Touch/Lock toggle + RTT + Stop
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (lanRttMs >= 0) {
+                Text(
+                    text = "${lanRttMs}ms",
+                    color = Color(0xFF38BDF8).copy(alpha = 0.85f),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (touchInteractive) Color(0x2B34D399) else Color(0x2BFBBF24))
+                    .border(
+                        1.dp,
+                        if (touchInteractive) Color(0xFF34D399) else Color(0xFFFBBF24),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable(onClick = onToggleTouch)
+                    .padding(vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = if (touchInteractive) Icons.Rounded.TouchApp else Icons.Rounded.Lock,
+                    contentDescription = if (touchInteractive) "Interactive Touch On" else "View-Only Locked",
+                    tint = if (touchInteractive) Color(0xFF34D399) else Color(0xFFFBBF24),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCCF43F5E))
+                    .clickable(onClick = onStop)
+                    .padding(vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "Stop Monitor",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MonitorBezelTile(
     label: String,
@@ -811,23 +839,24 @@ private fun MonitorBezelTile(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
             .border(
                 width = 1.dp,
                 color = if (selected) accent else Color.White.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp)
+            .padding(vertical = 8.dp)
     ) {
         Text(
             text = label,
             color = if (selected) Color(0xFF04101A) else Color.White.copy(alpha = 0.90f),
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.ExtraBold,
             fontFamily = FontFamily.Monospace,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
