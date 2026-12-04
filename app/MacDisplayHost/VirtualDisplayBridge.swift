@@ -74,15 +74,20 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
             return nil
         }
 
-        // Build primary mode matching requested phone dimensions + common fallback modes
-        var modeSpecs: [(Int, Int)] = [(clampedW, clampedH)]
+        // Build primary mode matching requested phone dimensions + refresh rate (60Hz or 120Hz)
+        // plus 60Hz fallback modes so macOS WindowServer always accepts the configuration.
+        let clampedHz = max(30.0, min(120.0, refreshRate))
+        var modeSpecs: [(Int, Int, Double)] = [(clampedW, clampedH, clampedHz)]
+        if clampedHz > 60.5 {
+            modeSpecs.append((clampedW, clampedH, 60.0))
+        }
         for fallback in [(1920, 1080), (1600, 900), (1280, 720)] {
-            if !modeSpecs.contains(where: { $0.0 == fallback.0 && $0.1 == fallback.1 }) {
-                modeSpecs.append(fallback)
+            if !modeSpecs.contains(where: { $0.0 == fallback.0 && $0.1 == fallback.1 && abs($0.2 - 60.0) < 0.5 }) {
+                modeSpecs.append((fallback.0, fallback.1, 60.0))
             }
         }
         let modes: [AnyObject] = modeSpecs.compactMap { spec in
-            Self.allocInitMode(modeClass, width: UInt32(spec.0), height: UInt32(spec.1), refreshRate: refreshRate)
+            Self.allocInitMode(modeClass, width: UInt32(spec.0), height: UInt32(spec.1), refreshRate: spec.2)
         }
         guard !modes.isEmpty else { return nil }
 

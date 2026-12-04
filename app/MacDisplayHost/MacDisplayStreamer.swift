@@ -152,8 +152,8 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
             return
         }
 
-        let targetFPS = max(15, min(60, fps))
-        let targetBitrate = max(2_000_000, min(16_000_000, bitrate))
+        let targetFPS = max(15, min(120, fps))
+        let targetBitrate = max(2_000_000, min(20_000_000, bitrate))
         var targetDisplayID: CGDirectDisplayID = 0
         var streamWidth = max(800, min(1920, (requestedWidth / 2) * 2))
         var streamHeight = max(480, min(1200, (requestedHeight / 2) * 2))
@@ -256,7 +256,8 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
             cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             cfg.showsCursor = true
-            cfg.queueDepth = 3
+            // Minimum capture buffer depth (1 frame) to prevent ScreenCaptureKit queuing latency
+            cfg.queueDepth = 1
 
             let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
             try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
