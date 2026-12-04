@@ -42,6 +42,7 @@ jobs:
           NOTES=$(cat <<EOF
           ## Downloads
           - **macOS (Apple Silicon):** \`Jync-${TAG}-macos-arm64.dmg\`
+            - *First-time Gatekeeper note (un-notarized open-source build):* after dragging \`Jync.app\` to Applications, run \`xattr -cr /Applications/Jync.app\` (or allow it in **System Settings → Privacy & Security → Open Anyway**).
           - **Omarchy Linux (x86_64 / ARM64):** \`jync-omarchy-${TAG}-linux-*.tar.gz\` — extract and run \`./install-omarchy.sh\`
           - **Android Companion (Split APKs):**
             - \`jync-companion-${TAG}-arm64-v8a.apk\` *(recommended for modern Android phones)*
@@ -126,12 +127,38 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JYNC_VERSION: ${{ needs.prepare-release.outputs.version }}
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           TAG="${{ needs.prepare-release.outputs.tag }}"
           DMG="app/dist/Jync-${TAG}-macos-$(uname -m).dmg"
           chmod +x app/build-app.sh app/build-dmg.sh
           ./app/build-app.sh release
+
+          if [ -n "$APPLE_CERT_BASE64" ] && [ -n "$APPLE_SIGN_IDENTITY" ]; then
+            echo "Signing Jync.app with Developer ID certificate..."
+            KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+            security create-keychain -p "temp-pass" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "temp-pass" "$KEYCHAIN"
+            echo "$APPLE_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/devid.p12"
+            security import "$RUNNER_TEMP/devid.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security list-keychain -d user -s "$KEYCHAIN"
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" app/dist/Jync.app
+          fi
+
           ./app/build-dmg.sh "$TAG" "$DMG"
+
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            echo "Notarizing and stapling DMG..."
+            xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$DMG"
+          fi
+
           gh release upload "$TAG" "$DMG" --repo "${{ github.repository }}" --clobber
 
   build-android:

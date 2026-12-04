@@ -43,10 +43,12 @@ Download the latest release from [GitHub Releases](https://github.com/ayyshim/jy
 #### Install from Release `.dmg`
 1. Download **`Jync-vX.Y.Z-macos-arm64.dmg`** from [Releases](https://github.com/ayyshim/jync/releases/latest).
 2. Open the `.dmg` and drag **Jync.app** into **Applications**.
-3. On first launch, if macOS Gatekeeper warns about an unsigned/self-signed app:
+3. Because open-source release builds are not Apple-notarized yet, macOS Gatekeeper may show *"Apple could not verify Jync.app / Move to Trash"* when downloaded from a browser. Clear the browser quarantine flag once:
    ```bash
-   xattr -dr com.apple.quarantine /Applications/Jync.app
+   xattr -cr /Applications/Jync.app
+   open /Applications/Jync.app
    ```
+   *(Or click **Done**, then go to **System Settings → Privacy & Security → scroll to Security → Open Anyway**.)*
 4. Launch **Jync** and grant:
    - **Accessibility** (*System Settings → Privacy & Security → Accessibility*) — for Trackpad, Deck, and Monitor touch control.
    - **Screen Recording** (*System Settings → Privacy & Security → Screen Recording*) — for Extend & Mirror Mac Monitor.

@@ -335,6 +335,9 @@ func (m *Manager) applyMacOSDMG(ctx context.Context, dmgPath, workDir string) er
 	}
 	_ = exec.Command("hdiutil", "detach", mntDir, "-force").Run()
 
+	// Strip any quarantine attributes so self-updated Jync.app opens cleanly without Gatekeeper prompts.
+	_ = exec.CommandContext(ctx, "xattr", "-cr", stagedApp).Run()
+
 	// Preserve user's local persistent code signing identity ("Jync Local Dev") if installed
 	// so macOS Accessibility & Screen Recording permissions survive self-updates!
 	signCmd := `if security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"Jync Local Dev"'; then
