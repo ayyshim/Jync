@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import ScreenCaptureKit
+import VideoToolbox
 import Combine
 import Multiplexer
 
@@ -22,6 +23,7 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
     @Published public private(set) var availableDisplays: [MacDisplayInfo] = []
     @Published public private(set) var statusMessage: String = "Idle"
     @Published public private(set) var lastError: String?
+    @Published public private(set) var previewImage: CGImage?
 
     private let multiplexer: ChannelMultiplexer
     private var virtualDisplay: VirtualDisplayBridge?
@@ -32,6 +34,8 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
     private nonisolated(unsafe) var activeEncoderRef: H264HardwareEncoder?
     private nonisolated(unsafe) var streamedDisplayID: CGDirectDisplayID = 0
     private nonisolated(unsafe) var streamedDisplayBounds: CGRect?
+    private nonisolated(unsafe) var previewEnabledFlag: Bool = false
+    private nonisolated(unsafe) var lastPreviewTimestamp: CFAbsoluteTime = 0
     private var screenObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
     private var startGeneration: UInt64 = 0
@@ -99,6 +103,16 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
         _ = CGRequestScreenCaptureAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func setPreviewEnabled(_ enabled: Bool) {
+        boundsLock.lock()
+        previewEnabledFlag = enabled
+        if enabled { lastPreviewTimestamp = 0 }
+        boundsLock.unlock()
+        if !enabled {
+            previewImage = nil
         }
     }
 
@@ -359,6 +373,7 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
         activeDisplayIndex = nil
         activeWidth = 0
         activeHeight = 0
+        previewImage = nil
         statusMessage = "Idle"
         refreshDisplays(broadcast: broadcast)
     }
@@ -459,8 +474,27 @@ extension MacDisplayStreamer: SCStreamOutput, SCStreamDelegate {
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let dur = CMSampleBufferGetDuration(sampleBuffer)
 
-        // Zero MainActor hops on the 60fps capture hot path!
+        // Zero MainActor hops on the 60/120fps capture hot path!
         currentActiveEncoder()?.encode(pixelBuffer: pixelBuffer, pts: pts, duration: dur)
+
+        // Optional throttled (~8fps) live preview snapshot ONLY when Control Center's Monitor tab is visible
+        let now = CFAbsoluteTimeGetCurrent()
+        boundsLock.lock()
+        let shouldRenderPreview = previewEnabledFlag && (now - lastPreviewTimestamp >= 0.125)
+        if shouldRenderPreview {
+            lastPreviewTimestamp = now
+        }
+        boundsLock.unlock()
+
+        if shouldRenderPreview {
+            var cgImg: CGImage?
+            if VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &cgImg) == noErr,
+               let cgImg {
+                Task { @MainActor [weak self] in
+                    self?.previewImage = cgImg
+                }
+            }
+        }
     }
 
     nonisolated public func stream(_ stream: SCStream, didStopWithError error: Error) {

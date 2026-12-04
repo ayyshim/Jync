@@ -1674,8 +1674,16 @@ private struct NotificationsStageView: View {
 private struct MonitorStageView: View {
     @ObservedObject var macDisplay: MacDisplayStreamer
 
+    private var isExtendActive: Bool {
+        macDisplay.isStreaming && macDisplay.activeMode == .extend
+    }
+
+    private func isMirrorActive(_ index: Int) -> Bool {
+        macDisplay.isStreaming && macDisplay.activeMode == .mirror && macDisplay.activeDisplayIndex == index
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Mac Monitor")
@@ -1725,8 +1733,8 @@ private struct MonitorStageView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             }
 
-            // Live Status + Quick Mode Launchers
-            VStack(alignment: .leading, spacing: 14) {
+            // Mode Switcher Bar (properly highlights ONLY the active mode!)
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     Circle()
                         .fill(macDisplay.isStreaming ? Color.green : Color.white.opacity(0.35))
@@ -1751,32 +1759,162 @@ private struct MonitorStageView: View {
                     Button {
                         Task { await macDisplay.start(mode: .extend) }
                     } label: {
-                        Label("Extend (Jync Display)", systemImage: "rectangle.badge.plus")
+                        HStack(spacing: 6) {
+                            Image(systemName: isExtendActive ? "checkmark.circle.fill" : "rectangle.badge.plus")
+                            Text("Extend (Jync Display)")
+                        }
                     }
-                    .buttonStyle(WhitePrimaryPillStyle())
+                    .buttonStyle(MonitorModePillStyle(isActive: isExtendActive))
 
                     ForEach(macDisplay.availableDisplays) { disp in
+                        let active = isMirrorActive(disp.index)
                         Button {
                             Task { await macDisplay.start(mode: .mirror, displayIndex: disp.index) }
                         } label: {
-                            Label("Mirror D\(disp.index) · \(disp.name)", systemImage: "display")
+                            HStack(spacing: 6) {
+                                Image(systemName: active ? "checkmark.circle.fill" : "display")
+                                Text("Mirror D\(disp.index) · \(disp.name)")
+                                    .lineLimit(1)
+                            }
                         }
-                        .buttonStyle(SoftPillButtonStyle())
+                        .buttonStyle(MonitorModePillStyle(isActive: active))
                     }
                 }
             }
-            .padding(18)
+            .padding(16)
             .background(Color.white.opacity(0.07))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.12), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 18))
 
-            Text("Tip: You can switch between Extend, D1, and D2 directly from the Monitor tab in the Android Companion app. Both modes support direct touchscreen click, drag, and 2-finger scroll.")
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.55))
+            // Live Stream Preview Canvas (fills remaining bottom area cleanly!)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label(
+                        macDisplay.isStreaming ? "Live Preview" : "Display Preview",
+                        systemImage: macDisplay.isStreaming ? "dot.radiowaves.left.and.right" : "rectangle.on.rectangle"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(macDisplay.isStreaming ? .cyan : .white.opacity(0.65))
 
-            Spacer()
+                    Spacer()
+
+                    if macDisplay.isStreaming {
+                        Text(macDisplay.activeMode == .extend ? "EXTEND · Jync Display" : "MIRROR · D\(macDisplay.activeDisplayIndex ?? 1)")
+                            .font(.system(size: 10, weight: .bold).monospaced())
+                            .foregroundColor(.white.opacity(0.85))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.cyan.opacity(0.18))
+                            .clipShape(Capsule())
+                    }
+                }
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.black.opacity(0.55))
+
+                    if let preview = macDisplay.previewImage, macDisplay.isStreaming {
+                        Image(decorative: preview, scale: 1.0)
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(8)
+                    } else if macDisplay.isStreaming {
+                        VStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Waiting for display frame…")
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.65))
+                        }
+                    } else {
+                        // Visual overview of detected displays when idle
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) {
+                                ForEach(macDisplay.availableDisplays) { disp in
+                                    Button {
+                                        Task { await macDisplay.start(mode: .mirror, displayIndex: disp.index) }
+                                    } label: {
+                                        VStack(spacing: 4) {
+                                            Image(systemName: "display")
+                                                .font(.system(size: 20, weight: .medium))
+                                                .foregroundColor(.cyan)
+                                            Text("D\(disp.index)")
+                                                .font(.system(size: 12, weight: .bold).monospaced())
+                                            Text("\(disp.width)×\(disp.height)")
+                                                .font(.system(size: 10).monospaced())
+                                                .foregroundColor(.white.opacity(0.55))
+                                        }
+                                        .frame(width: 112, height: 74)
+                                        .background(Color.white.opacity(0.07))
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                Button {
+                                    Task { await macDisplay.start(mode: .extend) }
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "rectangle.badge.plus")
+                                            .font(.system(size: 20, weight: .medium))
+                                            .foregroundColor(Color(red: 0.65, green: 0.55, blue: 0.98))
+                                        Text("Extend")
+                                            .font(.system(size: 12, weight: .bold))
+                                        Text("Virtual")
+                                            .font(.system(size: 10).monospaced())
+                                            .foregroundColor(.white.opacity(0.55))
+                                    }
+                                    .frame(width: 112, height: 74)
+                                    .background(Color(red: 0.38, green: 0.40, blue: 0.95).opacity(0.16))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.65, green: 0.55, blue: 0.98).opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Text("Select Extend or any Display above to start streaming with live preview.")
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.55))
+                        }
+                        .padding(16)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.white.opacity(0.05))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.10), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
         }
         .padding(28)
+        .onAppear { macDisplay.setPreviewEnabled(true) }
+        .onDisappear { macDisplay.setPreviewEnabled(false) }
+    }
+}
+
+private struct MonitorModePillStyle: ButtonStyle {
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: isActive ? .bold : .medium))
+            .foregroundColor(isActive ? .black : .white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                isActive
+                    ? Color.cyan.opacity(configuration.isPressed ? 0.80 : 0.96)
+                    : Color.white.opacity(configuration.isPressed ? 0.22 : 0.10)
+            )
+            .overlay(
+                Capsule().stroke(
+                    isActive ? Color.cyan : Color.white.opacity(0.16),
+                    lineWidth: 1
+                )
+            )
+            .clipShape(Capsule())
     }
 }
 
