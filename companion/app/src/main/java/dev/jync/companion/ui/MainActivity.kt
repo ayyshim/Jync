@@ -582,7 +582,7 @@ private fun StatusStageView(
                     }
                     if (screenStreaming) "$transport · Mirroring" else transport
                 } else {
-                    "Enable Wireless Debugging & pair in Jync on Mac"
+                    "Enable Wireless Debugging & pair in Jync Control Center"
                 },
                 color = Color.White.copy(alpha = 0.85f),
                 fontSize = 12.sp,
@@ -621,7 +621,7 @@ private fun StatusStageView(
             icon = Icons.Rounded.Cast,
             iconTint = Color(0xFF38BDF8),
             title = "Screen Mirroring",
-            subtitle = "MediaProjection H.264 stream to Mac",
+            subtitle = "MediaProjection H.264 stream to Desktop",
             granted = screenConsent,
             actionLabel = if (screenConsent) "Ready" else "Grant"
         ) {
@@ -634,7 +634,7 @@ private fun StatusStageView(
             icon = Icons.Rounded.NotificationsActive,
             iconTint = Color(0xFFA78BFA),
             title = "Notifications Sync",
-            subtitle = "Live mirror & inline replies from Mac",
+            subtitle = "Live mirror & inline replies from Desktop",
             granted = notifEnabled,
             actionLabel = if (notifEnabled) "Enabled" else "Open"
         ) {
@@ -646,7 +646,7 @@ private fun StatusStageView(
             icon = Icons.Rounded.AccessibilityNew,
             iconTint = Color(0xFF2DD4BF),
             title = "Remote Touch & Keys",
-            subtitle = "Accessibility service for Mac pointer input",
+            subtitle = "Accessibility service for remote pointer input",
             granted = accessibilityEnabled,
             actionLabel = if (accessibilityEnabled) "Enabled" else "Open"
         ) {
@@ -796,7 +796,7 @@ private fun ContinuityCameraStudioView(cameraState: ContinuityCameraState) {
                 )
                 Text(
                     text = if (cameraState.active) {
-                        "Live viewfinder · Streaming to Mac (${cameraState.width}×${cameraState.height} @ ${cameraState.fps}fps)"
+                        "Live viewfinder · Streaming to Desktop (${cameraState.width}×${cameraState.height} @ ${cameraState.fps}fps)"
                     } else {
                         "Hardware H.264 feed with live on-device preview"
                     },
@@ -862,7 +862,7 @@ private fun ContinuityCameraStudioView(cameraState: ContinuityCameraState) {
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Start from here or your Mac to see live capture here while streaming to Mac.",
+                            text = "Start from here or Control Center to stream live video to your desktop.",
                             color = Color.White.copy(alpha = 0.58f),
                             fontSize = 12.5.sp,
                             textAlign = TextAlign.Center

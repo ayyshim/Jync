@@ -218,7 +218,7 @@ class JyncForegroundService : LifecycleService() {
 
         when (frame.type) {
             WireProtocol.ControlOpcode.HELLO -> {
-                val name = json.optString("deviceName", "Mac")
+                val name = json.optString("deviceName", "Host")
                 MuxServer.updatePeerName(name)
                 sendHello()
             }
@@ -397,7 +397,7 @@ class JyncForegroundService : LifecycleService() {
             "Jync Continuity Service",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Maintains local ADB tunnel for macOS screen streaming, notifications, camera, and trackpad."
+            description = "Maintains local ADB tunnel for desktop screen streaming, notifications, camera, and trackpad."
         }
         manager.createNotificationChannel(channel)
     }

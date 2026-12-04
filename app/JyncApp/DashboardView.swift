@@ -13,10 +13,10 @@ import MacDisplayHost
 private enum ControlSection: String, CaseIterable, Identifiable {
     case devices = "Devices"
     case apps = "Apps & Mirror"
-    case monitor = "Mac Monitor"
+    case monitor = "Monitor"
     case deck = "Deck"
     case camera = "Continuity Cam"
-    case trackpad = "Mac Trackpad"
+    case trackpad = "Trackpad"
     case notifications = "Notifications"
 
     var id: String { rawValue }
@@ -546,14 +546,14 @@ private struct UpdatePopoverView: View {
                     Button {
                         Task { await adb.applyUpdate(target: "both") }
                     } label: {
-                        Label("Update Mac + Companion", systemImage: "sparkles")
+                        Label("Update App + Companion", systemImage: "sparkles")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(st.inProgress)
 
                     HStack(spacing: 8) {
-                        Button("Mac App Only") {
+                        Button("Desktop Only") {
                             Task { await adb.applyUpdate(target: "desktop") }
                         }
                         .frame(maxWidth: .infinity)
@@ -963,7 +963,7 @@ private struct DevicesStageView: View {
                     Button {
                         onJump(.deck)
                     } label: {
-                        Label("Mac Deck", systemImage: "rectangle.grid.3x2.fill")
+                        Label("Deck", systemImage: "rectangle.grid.3x2.fill")
                     }
                     .buttonStyle(SoftPillButtonStyle())
 
@@ -1108,7 +1108,7 @@ private struct AppsMirrorStageView: View {
                 }
             }
 
-            Text("Closing an Android app's Mac window also closes it on Android · Zero scrcpy")
+            Text("Closing an Android app's window also closes it on Android · Zero scrcpy")
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.55))
                 .padding(.top, 10)
@@ -1160,7 +1160,7 @@ private struct DeckStageView: View {
             }
 
             HStack {
-                TextField("Search Mac apps in /Applications…", text: $query)
+                TextField("Search installed apps…", text: $query)
                     .textFieldStyle(PillFieldStyle())
                     .frame(maxWidth: 320)
                 Spacer()
@@ -1173,7 +1173,7 @@ private struct DeckStageView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "hand.raised.fill")
                         .foregroundColor(.orange)
-                    Text("Accessibility permission is required to minimize, maximize, and toggle fullscreen on Mac windows.")
+                    Text("Accessibility permission is required to minimize, maximize, and toggle fullscreen on windows.")
                         .font(.system(size: 12))
                         .foregroundColor(.white.opacity(0.85))
                     Spacer()
@@ -1449,7 +1449,7 @@ private struct TrackpadStageView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .tracking(1.6)
                         .foregroundColor(.mint.opacity(0.85))
-                    Text("Mac Trackpad & Gestures")
+                    Text("Trackpad & Gestures")
                         .font(.system(size: 26, weight: .bold, design: .rounded))
                 }
                 Spacer()
@@ -1686,9 +1686,9 @@ private struct MonitorStageView: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Mac Monitor")
+                    Text("Monitor")
                         .font(.system(size: 28, weight: .bold, design: .rounded))
-                    Text("Use your Android phone as an extended Mac display or interactive mirror (D1 / D2).")
+                    Text("Use your Android phone as an extended display or interactive mirror (D1 / D2).")
                         .font(.system(size: 13))
                         .foregroundColor(.white.opacity(0.65))
                 }

@@ -113,7 +113,7 @@ private struct MenuBarContentView: View {
 
             VStack(spacing: 8) {
                 HStack {
-                    Label("Mac Deck Apps", systemImage: "rectangle.grid.3x2.fill")
+                    Label("Deck Apps", systemImage: "rectangle.grid.3x2.fill")
                     Spacer()
                     Text("\(deck.allowedBundleIDs.count) pinned")
                         .foregroundColor(.secondary)
@@ -121,11 +121,11 @@ private struct MenuBarContentView: View {
 
                 Toggle("Two-Way Notifications", isOn: $notifications.isEnabled)
                     .disabled(!isUnlocked)
-                Toggle("Wireless Mac Trackpad", isOn: $remoteInput.isEnabled)
+                Toggle("Wireless Trackpad", isOn: $remoteInput.isEnabled)
                     .disabled(!isUnlocked)
 
                 HStack {
-                    Label(macDisplay.isStreaming ? "Mac Monitor (Live)" : "Mac Monitor", systemImage: "display.2")
+                    Label(macDisplay.isStreaming ? "Monitor (Live)" : "External Monitor", systemImage: "display.2")
                     Spacer()
                     Button(macDisplay.isStreaming ? "Stop" : "Extend") {
                         Task {

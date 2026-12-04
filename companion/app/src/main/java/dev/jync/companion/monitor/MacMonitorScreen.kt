@@ -506,7 +506,7 @@ fun MacMonitorScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Mac Monitor",
+                        text = "Monitor",
                         color = Color.White,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
@@ -540,7 +540,7 @@ fun MacMonitorScreen(
                     )
                     Text(
                         text = state.errorMessage
-                            ?: "Grant Screen Recording to Jync on your Mac (System Settings → Privacy & Security → Screen Recording).",
+                            ?: "Grant Screen Recording permission to Jync on your host computer.",
                         color = Color.White.copy(alpha = 0.90f),
                         fontSize = 12.sp
                     )
@@ -643,7 +643,7 @@ fun MacMonitorScreen(
                     )
                     Text(
                         text = when {
-                            !isConnected -> "Connect Mac"
+                            !isConnected -> "Connect Host"
                             selectedTarget == 0 -> "Start Extend"
                             else -> "Mirror D$selectedTarget"
                         },

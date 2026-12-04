@@ -387,7 +387,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = if (isFullDeck) "Mac Deck · 100%" else "Deck",
+                                text = if (isFullDeck) "Deck · 100%" else "Deck",
                                 color = Color.White,
                                 fontSize = if (isFullDeck) 16.sp else 13.sp,
                                 fontWeight = FontWeight.Bold
@@ -474,7 +474,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        text = "Mac Trackpad",
+                        text = "Trackpad",
                         color = Color.White,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
@@ -573,7 +573,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Mac Deck",
+                                    text = "Deck",
                                     color = Color.White,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
@@ -731,7 +731,7 @@ fun MacTrackpadScreen(modifier: Modifier = Modifier) {
                 Box(modifier = Modifier.weight(1f)) {
                     if (inputText.isEmpty()) {
                         Text(
-                            text = "Type text to send to Mac…",
+                            text = "Type text to send to desktop…",
                             color = Color.White.copy(alpha = 0.42f),
                             fontSize = 13.5.sp
                         )

@@ -119,7 +119,7 @@ fun DeckTabScreen(
         ) {
             Column {
                 Text(
-                    text = "Mac Deck",
+                    text = "Deck",
                     color = Color.White,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
@@ -127,9 +127,9 @@ fun DeckTabScreen(
                 )
                 Text(
                     text = lastStatus ?: if (!isConnected) {
-                        "Connect your Mac to control pinned apps"
+                        "Connect your host to control pinned apps"
                     } else if (apps.isEmpty()) {
-                        "Add apps in Mac Control Center → Deck"
+                        "Add apps in Jync Control Center → Deck"
                     } else {
                         val focusPart = if (focusedName != null) "Focused: $focusedName · " else ""
                         "$focusPart$openCount open · $minCount min"
@@ -1007,15 +1007,15 @@ fun DeckEmptyState(
                 modifier = Modifier.size(34.dp)
             )
             Text(
-                text = if (isConnected) "No Mac Deck apps yet" else "Mac not connected",
+                text = if (isConnected) "No Deck apps yet" else "Host not connected",
                 color = Color.White.copy(alpha = 0.80f),
                 style = MaterialTheme.typography.titleSmall
             )
             Text(
                 text = if (isConnected) {
-                    "Open Jync Control Center on Mac → Deck to pin apps."
+                    "Open Jync Control Center → Deck to pin apps."
                 } else {
-                    "Connect via Wireless ADB to sync pinned Mac apps."
+                    "Connect via Wireless ADB to sync pinned desktop apps."
                 },
                 color = Color.White.copy(alpha = 0.50f),
                 fontSize = 12.sp,
@@ -1100,7 +1100,7 @@ fun DeckWindowActionDialog(
 
                 DeckDialogActionRow(
                     icon = Icons.Rounded.Close,
-                    label = "Quit App on Mac",
+                    label = "Quit App on Host",
                     tint = Color(0xFFF43F5E)
                 ) { onAction("quit", "Quit") }
             }

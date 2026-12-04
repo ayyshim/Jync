@@ -52,7 +52,7 @@ object MuxServer {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
-    private val _peerName = MutableStateFlow("Waiting for Mac (adb forward)…")
+    private val _peerName = MutableStateFlow("Waiting for Host (adb forward)…")
     val peerName: StateFlow<String> = _peerName.asStateFlow()
 
     var onClientConnected: (() -> Unit)? = null
@@ -186,7 +186,7 @@ object MuxServer {
         try { activeClient?.close() } catch (_: IOException) {}
         activeClient = null
         _isConnected.value = false
-        _peerName.value = "Waiting for Mac (adb forward)…"
+        _peerName.value = "Waiting for Host (adb forward)…"
     }
 
     private fun stopInternal() {
