@@ -1786,101 +1786,35 @@ private struct MonitorStageView: View {
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.12), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 18))
 
-            // Live Stream Preview Canvas (fills remaining bottom area cleanly!)
+            // Interactive Multi-Monitor Arrangement + Live Preview Canvas
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label(
-                        macDisplay.isStreaming ? "Live Preview" : "Display Preview",
-                        systemImage: macDisplay.isStreaming ? "dot.radiowaves.left.and.right" : "rectangle.on.rectangle"
+                        macDisplay.isStreaming ? "Live Arrangement & Preview" : "Display Arrangement",
+                        systemImage: macDisplay.isStreaming ? "dot.radiowaves.left.and.right" : "rectangle.3.group"
                     )
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(macDisplay.isStreaming ? .cyan : .white.opacity(0.65))
+                    .foregroundColor(macDisplay.isStreaming ? .cyan : .white.opacity(0.75))
 
                     Spacer()
 
+                    Text("Drag any monitor to rearrange · Click to mirror")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.48))
+
                     if macDisplay.isStreaming {
-                        Text(macDisplay.activeMode == .extend ? "EXTEND · Jync Display" : "MIRROR · D\(macDisplay.activeDisplayIndex ?? 1)")
+                        Text(macDisplay.activeMode == .extend ? "EXTEND · Jync" : "MIRROR · D\(macDisplay.activeDisplayIndex ?? 1)")
                             .font(.system(size: 10, weight: .bold).monospaced())
-                            .foregroundColor(.white.opacity(0.85))
+                            .foregroundColor(.white.opacity(0.90))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color.cyan.opacity(0.18))
+                            .background(Color.cyan.opacity(0.20))
                             .clipShape(Capsule())
                     }
                 }
 
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.black.opacity(0.55))
-
-                    if let preview = macDisplay.previewImage, macDisplay.isStreaming {
-                        Image(decorative: preview, scale: 1.0)
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .padding(8)
-                    } else if macDisplay.isStreaming {
-                        VStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Waiting for display frame…")
-                                .font(.system(size: 12))
-                                .foregroundColor(.white.opacity(0.65))
-                        }
-                    } else {
-                        // Visual overview of detected displays when idle
-                        VStack(spacing: 12) {
-                            HStack(spacing: 12) {
-                                ForEach(macDisplay.availableDisplays) { disp in
-                                    Button {
-                                        Task { await macDisplay.start(mode: .mirror, displayIndex: disp.index) }
-                                    } label: {
-                                        VStack(spacing: 4) {
-                                            Image(systemName: "display")
-                                                .font(.system(size: 20, weight: .medium))
-                                                .foregroundColor(.cyan)
-                                            Text("D\(disp.index)")
-                                                .font(.system(size: 12, weight: .bold).monospaced())
-                                            Text("\(disp.width)×\(disp.height)")
-                                                .font(.system(size: 10).monospaced())
-                                                .foregroundColor(.white.opacity(0.55))
-                                        }
-                                        .frame(width: 112, height: 74)
-                                        .background(Color.white.opacity(0.07))
-                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.16), lineWidth: 1))
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                Button {
-                                    Task { await macDisplay.start(mode: .extend) }
-                                } label: {
-                                    VStack(spacing: 4) {
-                                        Image(systemName: "rectangle.badge.plus")
-                                            .font(.system(size: 20, weight: .medium))
-                                            .foregroundColor(Color(red: 0.65, green: 0.55, blue: 0.98))
-                                        Text("Extend")
-                                            .font(.system(size: 12, weight: .bold))
-                                        Text("Virtual")
-                                            .font(.system(size: 10).monospaced())
-                                            .foregroundColor(.white.opacity(0.55))
-                                    }
-                                    .frame(width: 112, height: 74)
-                                    .background(Color(red: 0.38, green: 0.40, blue: 0.95).opacity(0.16))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.65, green: 0.55, blue: 0.98).opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Text("Select Extend or any Display above to start streaming with live preview.")
-                                .font(.system(size: 12))
-                                .foregroundColor(.white.opacity(0.55))
-                        }
-                        .padding(16)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                MonitorArrangementCanvasView(macDisplay: macDisplay)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1891,6 +1825,219 @@ private struct MonitorStageView: View {
         .padding(28)
         .onAppear { macDisplay.setPreviewEnabled(true) }
         .onDisappear { macDisplay.setPreviewEnabled(false) }
+    }
+}
+
+private struct MonitorArrangementCanvasView: View {
+    @ObservedObject var macDisplay: MacDisplayStreamer
+    @State private var draggingID: CGDirectDisplayID?
+    @State private var dragTranslation: CGSize = .zero
+
+    private func isActivelyStreamed(_ item: ArrangedDisplayItem) -> Bool {
+        guard macDisplay.isStreaming else { return false }
+        if macDisplay.activeMode == .extend {
+            return item.isVirtual
+        }
+        return !item.isVirtual && item.physicalIndex == macDisplay.activeDisplayIndex
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let displays = macDisplay.arrangedDisplays
+            let layout = computeLayout(displays: displays, canvasSize: geo.size)
+
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.black.opacity(0.50))
+
+                // Subtle alignment dot grid
+                Canvas { ctx, size in
+                    let step: CGFloat = 22
+                    var x = step
+                    while x < size.width {
+                        var y = step
+                        while y < size.height {
+                            ctx.fill(
+                                Path(ellipseIn: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6)),
+                                with: .color(Color.white.opacity(0.07))
+                            )
+                            y += step
+                        }
+                        x += step
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .allowsHitTesting(false)
+
+                ForEach(displays) { item in
+                    let isDragging = (draggingID == item.displayID)
+                    let isLive = isActivelyStreamed(item)
+                    let rect = layout.rect(for: item.bounds)
+                    let offsetX = isDragging ? dragTranslation.width : 0
+                    let offsetY = isDragging ? dragTranslation.height : 0
+
+                    MonitorArrangementTile(
+                        item: item,
+                        isLive: isLive,
+                        isDragging: isDragging,
+                        previewImage: isLive ? macDisplay.previewImage : nil
+                    )
+                    .frame(width: max(60, rect.width), height: max(42, rect.height))
+                    .position(x: rect.midX + offsetX, y: rect.midY + offsetY)
+                    .zIndex(isDragging ? 20 : (isLive ? 10 : 1))
+                    .gesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { value in
+                                draggingID = item.displayID
+                                dragTranslation = value.translation
+                            }
+                            .onEnded { value in
+                                let dxCG = value.translation.width / max(layout.scale, 0.001)
+                                let dyCG = value.translation.height / max(layout.scale, 0.001)
+                                let proposed = CGPoint(
+                                    x: item.bounds.origin.x + dxCG,
+                                    y: item.bounds.origin.y + dyCG
+                                )
+                                draggingID = nil
+                                dragTranslation = .zero
+                                macDisplay.rearrangeDisplay(displayID: item.displayID, toProposedOrigin: proposed)
+                            }
+                    )
+                    .onTapGesture {
+                        if item.isVirtual {
+                            Task { await macDisplay.start(mode: .extend) }
+                        } else if let idx = item.physicalIndex {
+                            Task { await macDisplay.start(mode: .mirror, displayIndex: idx) }
+                        }
+                    }
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private struct CanvasLayout {
+        let scale: CGFloat
+        let unionOrigin: CGPoint
+        let offset: CGPoint
+
+        func rect(for cgBounds: CGRect) -> CGRect {
+            CGRect(
+                x: offset.x + (cgBounds.origin.x - unionOrigin.x) * scale,
+                y: offset.y + (cgBounds.origin.y - unionOrigin.y) * scale,
+                width: cgBounds.width * scale,
+                height: cgBounds.height * scale
+            )
+        }
+    }
+
+    private func computeLayout(displays: [ArrangedDisplayItem], canvasSize: CGSize) -> CanvasLayout {
+        guard let first = displays.first else {
+            return CanvasLayout(scale: 0.1, unionOrigin: .zero, offset: .zero)
+        }
+        var union = first.bounds
+        for d in displays.dropFirst() {
+            union = union.union(d.bounds)
+        }
+        // Leave generous room around displays so users can freely drag a monitor above/below/left/right
+        let padX: CGFloat = 56
+        let padY: CGFloat = 44
+        let availW = max(80, canvasSize.width - padX * 2)
+        let availH = max(60, canvasSize.height - padY * 2)
+        let rawScale = min(availW / max(1, union.width), availH / max(1, union.height))
+        let scale = min(rawScale, 0.18)
+        let renderedW = union.width * scale
+        let renderedH = union.height * scale
+        let offset = CGPoint(
+            x: (canvasSize.width - renderedW) * 0.5,
+            y: (canvasSize.height - renderedH) * 0.5
+        )
+        return CanvasLayout(scale: scale, unionOrigin: union.origin, offset: offset)
+    }
+}
+
+private struct MonitorArrangementTile: View {
+    let item: ArrangedDisplayItem
+    let isLive: Bool
+    let isDragging: Bool
+    let previewImage: CGImage?
+
+    private var accent: Color {
+        if isLive { return .cyan }
+        if item.isVirtual { return Color(red: 0.65, green: 0.55, blue: 0.98) }
+        return Color.white.opacity(0.28)
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(red: 0.05, green: 0.06, blue: 0.09))
+
+            if let img = previewImage, isLive {
+                Image(decorative: img, scale: 1.0)
+                    .resizable()
+                    .scaledToFill()
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .padding(2)
+            }
+
+            // macOS top menu-bar strip indicator on the primary display
+            if item.isMain && previewImage == nil {
+                VStack {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: 5)
+                    Spacer()
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            // Clean center / corner badge
+            if isLive && previewImage != nil {
+                VStack {
+                    HStack {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                            Text(item.label)
+                                .font(.system(size: 10, weight: .bold).monospaced())
+                                .foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.68))
+                        .clipShape(Capsule())
+                        Spacer()
+                    }
+                    .padding(6)
+                    Spacer()
+                }
+            } else {
+                VStack(spacing: 3) {
+                    Text(item.label)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(isLive ? .cyan : .white.opacity(0.90))
+                    Text("\(Int(item.bounds.width))×\(Int(item.bounds.height))")
+                        .font(.system(size: 9.5).monospaced())
+                        .foregroundColor(.white.opacity(0.50))
+                    if item.isVirtual {
+                        Text("VIRTUAL")
+                            .font(.system(size: 8.5, weight: .bold).monospaced())
+                            .foregroundColor(Color(red: 0.72, green: 0.65, blue: 1.0))
+                    }
+                }
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(
+                    isDragging ? Color.white : accent,
+                    lineWidth: isDragging ? 2.5 : (isLive ? 2.0 : 1.2)
+                )
+        )
+        .shadow(color: isLive ? Color.cyan.opacity(0.32) : .black.opacity(0.5), radius: isDragging ? 14 : (isLive ? 10 : 4))
+        .scaleEffect(isDragging ? 1.03 : 1.0)
+        .animation(.easeOut(duration: 0.12), value: isDragging)
     }
 }
 

@@ -8,6 +8,35 @@ import VideoToolbox
 import Combine
 import Multiplexer
 
+public struct ArrangedDisplayItem: Identifiable, Equatable, Sendable {
+    public var id: CGDirectDisplayID { displayID }
+    public let displayID: CGDirectDisplayID
+    public let label: String
+    public let name: String
+    public let bounds: CGRect
+    public let isVirtual: Bool
+    public let isMain: Bool
+    public let physicalIndex: Int?
+
+    public init(
+        displayID: CGDirectDisplayID,
+        label: String,
+        name: String,
+        bounds: CGRect,
+        isVirtual: Bool,
+        isMain: Bool,
+        physicalIndex: Int?
+    ) {
+        self.displayID = displayID
+        self.label = label
+        self.name = name
+        self.bounds = bounds
+        self.isVirtual = isVirtual
+        self.isMain = isMain
+        self.physicalIndex = physicalIndex
+    }
+}
+
 /// Streams either a newly created virtual Mac display (`Extend` mode via `CGVirtualDisplay`)
 /// or an existing physical Mac display (`Mirror` mode: D1, D2, ...) to Android at 60fps
 /// using `ScreenCaptureKit` + Apple Silicon hardware `VideoToolbox` H.264.
@@ -21,6 +50,7 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
     @Published public private(set) var activeFPS: Int = 60
     @Published public private(set) var screenRecordingGranted: Bool = CGPreflightScreenCaptureAccess()
     @Published public private(set) var availableDisplays: [MacDisplayInfo] = []
+    @Published public private(set) var arrangedDisplays: [ArrangedDisplayItem] = []
     @Published public private(set) var statusMessage: String = "Idle"
     @Published public private(set) var lastError: String?
     @Published public private(set) var previewImage: CGImage?
@@ -400,9 +430,159 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
 
     private func refreshDisplays(broadcast: Bool) {
         availableDisplays = orderedPhysicalScreens()
+        arrangedDisplays = buildArrangedDisplays()
         if broadcast {
             broadcastState()
         }
+    }
+
+    /// Returns all online macOS displays (physical D1/D2/... + virtual Jync Display if active)
+    /// with their exact CoreGraphics top-left bounds for the interactive arrangement canvas.
+    private func buildArrangedDisplays() -> [ArrangedDisplayItem] {
+        let virtualID = virtualDisplay?.displayID
+        let mainID = CGMainDisplayID()
+
+        var physicalIndexByID: [CGDirectDisplayID: Int] = [:]
+        var physicalNameByID: [CGDirectDisplayID: String] = [:]
+        for d in availableDisplays {
+            physicalIndexByID[d.displayId] = d.index
+            physicalNameByID[d.displayId] = d.name
+        }
+
+        var onlineIDs = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        CGGetOnlineDisplayList(16, &onlineIDs, &count)
+
+        var items: [ArrangedDisplayItem] = []
+        for i in 0..<Int(count) {
+            let did = onlineIDs[i]
+            let bounds = CGDisplayBounds(did)
+            guard !bounds.isEmpty else { continue }
+            let isVirt = (virtualID != nil && did == virtualID)
+            let pIdx = physicalIndexByID[did]
+            let label = isVirt ? "Jync" : (pIdx.map { "D\($0)" } ?? "D\(i + 1)")
+            let name = isVirt ? "Jync Display" : (physicalNameByID[did] ?? label)
+            items.append(ArrangedDisplayItem(
+                displayID: did,
+                label: label,
+                name: name,
+                bounds: bounds,
+                isVirtual: isVirt,
+                isMain: did == mainID,
+                physicalIndex: pIdx
+            ))
+        }
+        return items
+    }
+
+    /// Rearranges a macOS display (physical or virtual Jync Display) to the nearest valid
+    /// edge-snapped position relative to the other displays and persists it via CoreGraphics.
+    public func rearrangeDisplay(displayID: CGDirectDisplayID, toProposedOrigin proposedOrigin: CGPoint) {
+        let current = buildArrangedDisplays()
+        guard let moving = current.first(where: { $0.displayID == displayID }) else { return }
+        let others = current.filter { $0.displayID != displayID }
+        guard !others.isEmpty else { return }
+
+        let snapped = Self.snapDisplayOrigin(
+            movingSize: moving.bounds.size,
+            proposedOrigin: proposedOrigin,
+            otherRects: others.map(\.bounds)
+        )
+
+        var configRef: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configRef) == .success, let cfg = configRef else { return }
+
+        if moving.isMain {
+            // Keep macOS main display anchored at (0, 0) so the menu bar stays on the primary screen,
+            // and shift all other displays inversely by the drag delta.
+            let dx = snapped.x - moving.bounds.origin.x
+            let dy = snapped.y - moving.bounds.origin.y
+            for other in others {
+                let nx = Int32((other.bounds.origin.x - dx).rounded())
+                let ny = Int32((other.bounds.origin.y - dy).rounded())
+                CGConfigureDisplayOrigin(cfg, other.displayID, nx, ny)
+            }
+        } else {
+            CGConfigureDisplayOrigin(cfg, displayID, Int32(snapped.x.rounded()), Int32(snapped.y.rounded()))
+        }
+
+        if CGCompleteDisplayConfiguration(cfg, .permanently) == .success {
+            if let vdisp = virtualDisplay {
+                vdisp.saveCurrentOrigin()
+                if isStreaming && activeMode == .extend {
+                    setStreamedDisplay(id: vdisp.displayID, bounds: CGDisplayBounds(vdisp.displayID))
+                }
+            } else if isStreaming {
+                boundsLock.lock()
+                let sid = streamedDisplayID
+                boundsLock.unlock()
+                if sid != 0 {
+                    setStreamedDisplay(id: sid, bounds: CGDisplayBounds(sid))
+                }
+            }
+            refreshDisplays(broadcast: true)
+        }
+    }
+
+    /// Snaps a dragged display cleanly flush against the nearest non-overlapping edge of another display
+    /// (left, right, top, or bottom), with alignment snapping when near corners/edges.
+    public nonisolated static func snapDisplayOrigin(
+        movingSize: CGSize,
+        proposedOrigin: CGPoint,
+        otherRects: [CGRect]
+    ) -> CGPoint {
+        guard !otherRects.isEmpty else { return proposedOrigin }
+
+        let alignThreshold: CGFloat = 70
+        let minOverlap: CGFloat = 40
+        var bestOrigin: CGPoint?
+        var bestDistSq = CGFloat.greatestFiniteMagnitude
+
+        func evaluateCandidate(_ origin: CGPoint) {
+            let rect = CGRect(origin: origin, size: movingSize)
+            // Reject overlapping placements (shrink by 2pt tolerance so touching edges are allowed)
+            let inset = rect.insetBy(dx: 2, dy: 2)
+            for other in otherRects {
+                if inset.intersects(other) { return }
+            }
+            let dx = origin.x - proposedOrigin.x
+            let dy = origin.y - proposedOrigin.y
+            let d2 = dx * dx + dy * dy
+            if d2 < bestDistSq {
+                bestDistSq = d2
+                bestOrigin = origin
+            }
+        }
+
+        func snapAxis(_ val: CGFloat, movingLen: CGFloat, targetMin: CGFloat, targetMax: CGFloat) -> CGFloat {
+            let minBound = targetMin - movingLen + minOverlap
+            let maxBound = targetMax - minOverlap
+            var clamped = min(max(val, minBound), maxBound)
+            let targetCenter = (targetMin + targetMax - movingLen) * 0.5
+            for anchor in [targetMin, targetMax - movingLen, targetCenter] {
+                if abs(clamped - anchor) <= alignThreshold {
+                    clamped = anchor
+                    break
+                }
+            }
+            return clamped
+        }
+
+        for other in otherRects {
+            // Left of `other`
+            let yLR = snapAxis(proposedOrigin.y, movingLen: movingSize.height, targetMin: other.minY, targetMax: other.maxY)
+            evaluateCandidate(CGPoint(x: other.minX - movingSize.width, y: yLR))
+            // Right of `other`
+            evaluateCandidate(CGPoint(x: other.maxX, y: yLR))
+
+            // Above `other`
+            let xTB = snapAxis(proposedOrigin.x, movingLen: movingSize.width, targetMin: other.minX, targetMax: other.maxX)
+            evaluateCandidate(CGPoint(x: xTB, y: other.minY - movingSize.height))
+            // Below `other`
+            evaluateCandidate(CGPoint(x: xTB, y: other.maxY))
+        }
+
+        return bestOrigin ?? proposedOrigin
     }
 
     /// Physical (non-Jync-virtual) screens sorted left-to-right matching `MacDeckManager` (`D1`, `D2`, ...).
