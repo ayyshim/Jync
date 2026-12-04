@@ -9,6 +9,9 @@ import ObjectiveC.runtime
 /// Releasing an instance cleanly tears down the virtual display and lets macOS
 /// move any open windows back to the remaining monitors.
 public final class VirtualDisplayBridge: @unchecked Sendable {
+    private static let serialLock = NSLock()
+    private static var nextSerialNumber: UInt32 = 0x2100
+
     public let displayID: CGDirectDisplayID
     public let width: Int
     public let height: Int
@@ -23,6 +26,9 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
         refreshRate: Double = 60.0,
         hiDPI: Bool = false
     ) {
+        // Ensure CoreGraphics / WindowServer connection is initialized.
+        _ = CGMainDisplayID()
+
         let clampedW = max(800, min(2560, (width / 2) * 2))
         let clampedH = max(480, min(1600, (height / 2) * 2))
 
@@ -33,16 +39,30 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
             return nil
         }
 
-        let dispatchQueue = DispatchQueue(label: "dev.jync.virtual-display")
+        // Use a unique monotonically increasing serial number per creation so back-to-back
+        // Stop → Extend restarts never collide with an in-flight WindowServer teardown.
+        Self.serialLock.lock()
+        Self.nextSerialNumber &+= 1
+        let serial = Self.nextSerialNumber
+        Self.serialLock.unlock()
+
+        // Match physical size proportionally (~100 PPI) so macOS scales UI cleanly
+        // and never rejects extreme physical aspect ratios.
+        let mmWidth = max(200.0, Double(clampedW) * 0.25)
+        let mmHeight = max(120.0, Double(clampedH) * 0.25)
+
+        let dispatchQueue = DispatchQueue(label: "dev.jync.virtual-display.\(serial)")
 
         let descriptor = descClass.init()
         Self.callObjSetter(descriptor, "setName:", name as NSString)
         Self.callUInt32Setter(descriptor, "setMaxPixelsWide:", UInt32(max(clampedW, 1920)))
         Self.callUInt32Setter(descriptor, "setMaxPixelsHigh:", UInt32(max(clampedH, 1200)))
-        Self.callSizeSetter(descriptor, "setSizeInMillimeters:", CGSize(width: 155, height: 72))
+        Self.callSizeSetter(descriptor, "setSizeInMillimeters:", CGSize(width: mmWidth, height: mmHeight))
         Self.callUInt32Setter(descriptor, "setVendorID:", 0x4A59)
         Self.callUInt32Setter(descriptor, "setProductID:", 0x0001)
-        Self.callUInt32Setter(descriptor, "setSerialNum:", 0x2026)
+        Self.callUInt32Setter(descriptor, "setSerialNum:", serial)
+        Self.callUInt32Setter(descriptor, "setSerialNumber:", serial)
+        Self.callObjSetter(descriptor, "setDispatchQueue:", dispatchQueue)
         Self.callObjSetter(descriptor, "setQueue:", dispatchQueue)
         // Standard Rec.709 / sRGB chromaticity primaries
         Self.callPointSetter(descriptor, "setRedPrimary:", CGPoint(x: 0.64, y: 0.33))
@@ -118,6 +138,8 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
         fn(target, sel, value)
     }
 
+    /// Calls `[[cls alloc] initWithWidth:height:refreshRate:]` with exact Obj-C `+1` ownership
+    /// via `UnsafeMutableRawPointer` + `Unmanaged.takeRetainedValue()` so ARC never leaks or over-releases.
     private static func allocInitMode(
         _ cls: NSObject.Type,
         width: UInt32,
@@ -126,32 +148,42 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
     ) -> AnyObject? {
         let allocSel = NSSelectorFromString("alloc")
         guard let allocMethod = class_getClassMethod(cls, allocSel) else { return nil }
-        typealias AllocFn = @convention(c) (AnyClass, Selector) -> AnyObject?
+        typealias AllocFn = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
         let allocFn = unsafeBitCast(method_getImplementation(allocMethod), to: AllocFn.self)
-        guard let rawObj = allocFn(cls, allocSel) else { return nil }
+        guard let rawPtr = allocFn(cls, allocSel) else { return nil }
 
         let initSel = NSSelectorFromString("initWithWidth:height:refreshRate:")
-        guard let initMethod = class_getInstanceMethod(cls, initSel) else { return nil }
-        typealias InitFn = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject?
+        guard let initMethod = class_getInstanceMethod(cls, initSel) else {
+            Unmanaged<AnyObject>.fromOpaque(rawPtr).release()
+            return nil
+        }
+        typealias InitFn = @convention(c) (UnsafeMutableRawPointer, Selector, UInt32, UInt32, Double) -> UnsafeMutableRawPointer?
         let initFn = unsafeBitCast(method_getImplementation(initMethod), to: InitFn.self)
-        return initFn(rawObj, initSel, width, height, refreshRate)
+        guard let initedPtr = initFn(rawPtr, initSel, width, height, refreshRate) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(initedPtr).takeRetainedValue()
     }
 
+    /// Calls `[[cls alloc] initWithDescriptor:]` with exact Obj-C `+1` ownership so releasing
+    /// `VirtualDisplayBridge` cleanly deallocates the `CGVirtualDisplay` and unregisters it from WindowServer.
     private static func allocInitWithDescriptor(
         _ cls: NSObject.Type,
         descriptor: AnyObject
     ) -> AnyObject? {
         let allocSel = NSSelectorFromString("alloc")
         guard let allocMethod = class_getClassMethod(cls, allocSel) else { return nil }
-        typealias AllocFn = @convention(c) (AnyClass, Selector) -> AnyObject?
+        typealias AllocFn = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
         let allocFn = unsafeBitCast(method_getImplementation(allocMethod), to: AllocFn.self)
-        guard let rawObj = allocFn(cls, allocSel) else { return nil }
+        guard let rawPtr = allocFn(cls, allocSel) else { return nil }
 
         let initSel = NSSelectorFromString("initWithDescriptor:")
-        guard let initMethod = class_getInstanceMethod(cls, initSel) else { return nil }
-        typealias InitFn = @convention(c) (AnyObject, Selector, AnyObject) -> AnyObject?
+        guard let initMethod = class_getInstanceMethod(cls, initSel) else {
+            Unmanaged<AnyObject>.fromOpaque(rawPtr).release()
+            return nil
+        }
+        typealias InitFn = @convention(c) (UnsafeMutableRawPointer, Selector, AnyObject) -> UnsafeMutableRawPointer?
         let initFn = unsafeBitCast(method_getImplementation(initMethod), to: InitFn.self)
-        return initFn(rawObj, initSel, descriptor)
+        guard let initedPtr = initFn(rawPtr, initSel, descriptor) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(initedPtr).takeRetainedValue()
     }
 
     private static func callApplySettings(_ target: AnyObject, settings: AnyObject) -> Bool {
