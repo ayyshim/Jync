@@ -285,8 +285,8 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
             cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             cfg.showsCursor = true
-            // Minimum capture buffer depth (1 frame) to prevent ScreenCaptureKit queuing latency
-            cfg.queueDepth = 1
+            // 3-surface IOSurface pool ensures async VideoToolbox encode never starves ScreenCaptureKit
+            cfg.queueDepth = 3
 
             let scStream = SCStream(filter: filter, configuration: cfg, delegate: self)
             try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
@@ -466,7 +466,9 @@ extension MacDisplayStreamer: SCStreamOutput, SCStreamDelegate {
     nonisolated public func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor [weak self] in
             guard let self, self.stream === stream else { return }
-            self.lastError = error.localizedDescription
+            let nsErr = error as NSError
+            let isUserStopped = (nsErr.domain == SCStreamErrorDomain && nsErr.code == SCStreamError.userStopped.rawValue)
+            self.lastError = isUserStopped ? nil : error.localizedDescription
             await self.stopInternal(broadcast: true)
         }
     }
