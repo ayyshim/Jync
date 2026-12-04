@@ -32,7 +32,8 @@ echo "==> Installing kernel /dev/uinput rule for rootless Trackpad & Touch input
 sudo install -Dm644 "$SCRIPT_DIR/99-jync-uinput.rules" /etc/udev/rules.d/99-jync-uinput.rules
 sudo modprobe uinput || true
 sudo usermod -aG input "$USER" || true
-sudo udevadm control --reload-rules && sudo udevadm trigger || true
+sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput || true
+sudo setfacl -m "u:${USER}:rw" /dev/uinput 2>/dev/null || true
 
 echo "==> Installing app icon & launcher entry..."
 ICON_SRC=""
