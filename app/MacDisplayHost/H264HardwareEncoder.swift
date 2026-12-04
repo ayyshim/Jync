@@ -1,6 +1,7 @@
 import Foundation
 import CoreMedia
 import CoreVideo
+import QuartzCore
 import VideoToolbox
 
 /// Hardware-accelerated Apple Silicon / VideoToolbox ultra-low-latency H.264 encoder
@@ -19,6 +20,7 @@ final class H264HardwareEncoder: @unchecked Sendable {
     private let outputHandler: OutputHandler
     private var forceNextKeyframe = true
     private var lastConfigAnnexB: Data?
+    private var lastPixelBuffer: CVPixelBuffer?
     private var isClosed = false
 
     init(
@@ -114,10 +116,35 @@ final class H264HardwareEncoder: @unchecked Sendable {
         }
         forceNextKeyframe = true
         let cfg = lastConfigAnnexB
+        let cachedPixelBuffer = lastPixelBuffer
+        let activeSession = session
         lock.unlock()
 
         if let cfg {
             outputHandler(true, false, 0, cfg)
+        }
+
+        // ScreenCaptureKit does not emit new frames while an extended virtual desktop is static.
+        // Immediately re-encode the latest captured pixel buffer as a forced IDR so a newly attached
+        // Android SurfaceView renders instantly instead of sitting on a black screen!
+        if let cachedPixelBuffer, let activeSession {
+            let nowPts = CMTime(seconds: CACurrentMediaTime(), preferredTimescale: 1_000_000)
+            let frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
+            lock.lock()
+            forceNextKeyframe = false
+            lock.unlock()
+
+            VTCompressionSessionEncodeFrame(
+                activeSession,
+                imageBuffer: cachedPixelBuffer,
+                presentationTimeStamp: nowPts,
+                duration: .invalid,
+                frameProperties: frameProps,
+                infoFlagsOut: nil
+            ) { [weak self] status, _, sampleBuffer in
+                guard let self, status == noErr, let sampleBuffer else { return }
+                self.handleEncodedSample(sampleBuffer)
+            }
         }
     }
 
@@ -127,6 +154,7 @@ final class H264HardwareEncoder: @unchecked Sendable {
             lock.unlock()
             return
         }
+        lastPixelBuffer = pixelBuffer
         var frameProps: CFDictionary?
         if forceNextKeyframe {
             forceNextKeyframe = false
@@ -156,6 +184,7 @@ final class H264HardwareEncoder: @unchecked Sendable {
         isClosed = true
         let s = session
         session = nil
+        lastPixelBuffer = nil
         lock.unlock()
 
         if let s {

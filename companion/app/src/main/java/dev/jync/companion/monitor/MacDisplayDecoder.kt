@@ -44,6 +44,7 @@ object MacDisplayDecoder {
     private var configuredHeight: Int = 0
     private var configuredFps: Int = 60
     private var cachedConfigAnnexB: ByteArray? = null
+    private var cachedLastIDR: PendingPacket? = null
     private var waitingForIDR: Boolean = true
     private var lastKeyframeRequestMs: Long = 0L
 
@@ -70,6 +71,13 @@ object MacDisplayDecoder {
                         fps,
                         cfg
                     )
+                    // Immediately replay the latest IDR if one arrived before SurfaceView mounted
+                    // (critical for static extended desktops where macOS only emits Frame #1 initially).
+                    cachedLastIDR?.let { idr ->
+                        waitingForIDR = false
+                        pendingPackets.addLast(idr)
+                        pumpInputsLocked()
+                    }
                 }
                 if (state.active) {
                     MacDisplayStore.requestKeyframe()
@@ -82,6 +90,7 @@ object MacDisplayDecoder {
         handler.post {
             releaseCodecLocked()
             cachedConfigAnnexB = null
+            cachedLastIDR = null
             waitingForIDR = true
         }
     }
@@ -118,6 +127,9 @@ object MacDisplayDecoder {
         }
 
         val isIDR = (type == WireProtocol.VideoOpcode.FRAME_IDR)
+        if (isIDR) {
+            cachedLastIDR = PendingPacket(annexB, ptsUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+        }
         val targetSurface = surface
         if (targetSurface == null || !targetSurface.isValid) return
 
