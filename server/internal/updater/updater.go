@@ -113,28 +113,14 @@ func (m *Manager) Check(ctx context.Context) (Status, error) {
 	m.status.Message = "Checking GitHub Releases…"
 	m.mu.Unlock()
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", m.repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	url := fmt.Sprintf("https://github.com/%s/releases/latest", m.repo)
+	rel, err := m.fetchLatestReleaseRedirect(ctx, url)
 	if err != nil {
-		return m.failCheck(err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "Jync-Updater/"+m.currentVersion)
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return m.failCheck(fmt.Errorf("failed to reach GitHub: %w", err))
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return m.failCheck(fmt.Errorf("GitHub API returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
-	}
-
-	var rel githubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return m.failCheck(fmt.Errorf("invalid release JSON: %w", err))
+		// Fallback to GitHub REST API only if redirect resolution fails
+		rel, err = m.fetchLatestReleaseAPI(ctx)
+		if err != nil {
+			return m.failCheck(err)
+		}
 	}
 
 	serial := ""
@@ -487,6 +473,109 @@ func (m *Manager) finishError(err error) {
 	m.status.Error = err.Error()
 	m.status.Message = err.Error()
 	m.mu.Unlock()
+}
+
+// fetchLatestReleaseRedirect resolves the latest release tag via github.com's 302 redirect
+// (`github.com/<repo>/releases/latest` -> `.../releases/tag/vX.Y.Z`), avoiding api.github.com's
+// 60 req/hr unauthenticated IP rate limit completely.
+func (m *Manager) fetchLatestReleaseRedirect(ctx context.Context, latestURL string) (githubRelease, error) {
+	noRedirectClient := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, latestURL, nil)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	req.Header.Set("User-Agent", "Jync-Updater/"+m.currentVersion)
+
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return githubRelease{}, fmt.Errorf("failed to reach GitHub: %w", err)
+	}
+	_ = resp.Body.Close()
+
+	loc := resp.Header.Get("Location")
+	tag := ExtractTagFromRedirectLocation(loc)
+	if tag == "" {
+		return githubRelease{}, fmt.Errorf("no published release found at %s (HTTP %d)", latestURL, resp.StatusCode)
+	}
+
+	return BuildDeterministicRelease(m.repo, tag), nil
+}
+
+func (m *Manager) fetchLatestReleaseAPI(ctx context.Context) (githubRelease, error) {
+	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", m.repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Jync-Updater/"+m.currentVersion)
+	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return githubRelease{}, fmt.Errorf("failed to reach GitHub: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return githubRelease{}, fmt.Errorf("GitHub API returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var rel githubRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return githubRelease{}, fmt.Errorf("invalid release JSON: %w", err)
+	}
+	return rel, nil
+}
+
+// ExtractTagFromRedirectLocation parses `.../releases/tag/v0.1.4` -> `v0.1.4`.
+func ExtractTagFromRedirectLocation(loc string) string {
+	const marker = "/releases/tag/"
+	idx := strings.Index(loc, marker)
+	if idx < 0 {
+		return ""
+	}
+	tag := strings.TrimSpace(loc[idx+len(marker):])
+	if q := strings.IndexAny(tag, "?#"); q >= 0 {
+		tag = tag[:q]
+	}
+	return strings.TrimSuffix(tag, "/")
+}
+
+// BuildDeterministicRelease synthesizes the exact asset URLs produced by .github/workflows/release.yml.
+func BuildDeterministicRelease(repo, tag string) githubRelease {
+	base := fmt.Sprintf("https://github.com/%s/releases/download/%s", repo, tag)
+	names := []string{
+		fmt.Sprintf("Jync-%s-macos-arm64.dmg", tag),
+		fmt.Sprintf("Jync-%s-macos-x86_64.dmg", tag),
+		fmt.Sprintf("jync-omarchy-%s-linux-amd64.tar.gz", tag),
+		fmt.Sprintf("jync-omarchy-%s-linux-arm64.tar.gz", tag),
+		fmt.Sprintf("jync-companion-%s-arm64-v8a.apk", tag),
+		fmt.Sprintf("jync-companion-%s-armeabi-v7a.apk", tag),
+		fmt.Sprintf("jync-companion-%s-x86_64.apk", tag),
+		fmt.Sprintf("jync-companion-%s-universal.apk", tag),
+	}
+	assets := make([]ReleaseAsset, 0, len(names))
+	for _, n := range names {
+		assets = append(assets, ReleaseAsset{
+			Name:               n,
+			BrowserDownloadURL: base + "/" + n,
+		})
+	}
+	return githubRelease{
+		TagName: tag,
+		Name:    "Jync " + tag,
+		HTMLURL: fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag),
+		Assets:  assets,
+	}
 }
 
 // SelectDesktopAsset matches the right macOS .dmg or Omarchy Linux .tar.gz asset from a GitHub Release.

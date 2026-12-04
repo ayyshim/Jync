@@ -47,3 +47,17 @@ func TestSelectDesktopAndAndroidAssets(t *testing.T) {
 		t.Fatalf("expected universal fallback apk, got: %+v", a)
 	}
 }
+
+func TestExtractTagFromRedirectLocation(t *testing.T) {
+	got := ExtractTagFromRedirectLocation("https://github.com/ayyshim/jync/releases/tag/v0.1.4")
+	if got != "v0.1.4" {
+		t.Fatalf("got %q, want v0.1.4", got)
+	}
+	rel := BuildDeterministicRelease("ayyshim/jync", got)
+	if a := SelectDesktopAsset(rel.Assets, "linux", "arm64"); a == nil || a.Name != "jync-omarchy-v0.1.4-linux-arm64.tar.gz" {
+		t.Fatalf("unexpected deterministic linux arm64 asset: %+v", a)
+	}
+	if a := SelectAndroidAsset(rel.Assets, "arm64-v8a"); a == nil || a.Name != "jync-companion-v0.1.4-arm64-v8a.apk" {
+		t.Fatalf("unexpected deterministic android asset: %+v", a)
+	}
+}
