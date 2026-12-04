@@ -60,7 +60,15 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-echo "Ad-hoc signing $APP_DIR..."
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_ID="${JYNC_SIGN_IDENTITY:-Jync Local Dev}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$SIGN_ID\""; then
+    echo "Signing $APP_DIR with persistent certificate \"$SIGN_ID\" (preserves Accessibility & Screen Recording permissions)..."
+    codesign --force --deep --sign "$SIGN_ID" \
+        --requirements "=designated => identifier \"dev.jync.macos.app\" and certificate leaf[subject.CN] = \"$SIGN_ID\"" \
+        "$APP_DIR"
+else
+    echo "Ad-hoc signing $APP_DIR (run ./app/setup-codesign.sh once to persist macOS permissions across rebuilds)..."
+    codesign --force --deep --sign - "$APP_DIR"
+fi
 
 echo "Done! Launch with: open \"$APP_DIR\""
