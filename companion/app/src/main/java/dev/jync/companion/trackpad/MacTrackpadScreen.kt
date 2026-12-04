@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material.icons.rounded.Swipe
@@ -161,6 +162,8 @@ private enum class LandscapeSplitMode(
 @Composable
 fun MacTrackpadScreen(
     startInDeckOnly: Boolean = false,
+    isMonitorActive: Boolean = false,
+    onOpenMonitor: (() -> Unit)? = null,
     onReturnToMonitor: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -279,7 +282,14 @@ fun MacTrackpadScreen(
                     battery = battery,
                     splitMode = splitMode,
                     hapticsEnabled = hapticsEnabled,
+                    isMonitorActive = isMonitorActive,
                     accentColor = pingAccent,
+                    onOpenMonitor = onOpenMonitor?.let { cb ->
+                        {
+                            haptics.click()
+                            cb()
+                        }
+                    },
                     onCycleLayout = ::cycleLandscapeLayout,
                     onToggleHaptics = ::toggleHaptics,
                     stripWidth = leftCutoutDp.coerceAtLeast(40.dp)
@@ -333,6 +343,17 @@ fun MacTrackpadScreen(
                                     clockTime = clockTime12h,
                                     battery = battery
                                 )
+                                if (onOpenMonitor != null) {
+                                    GlassActionPill(
+                                        label = "Monitor",
+                                        selected = isMonitorActive,
+                                        icon = Icons.Rounded.DesktopWindows,
+                                        onClick = {
+                                            haptics.click()
+                                            onOpenMonitor()
+                                        }
+                                    )
+                                }
                                 GlassActionPill(
                                     label = splitMode.pillLabel,
                                     selected = splitMode != LandscapeSplitMode.SPLIT_70_30,
@@ -468,7 +489,14 @@ fun MacTrackpadScreen(
                     battery = battery,
                     splitMode = splitMode,
                     hapticsEnabled = hapticsEnabled,
+                    isMonitorActive = isMonitorActive,
                     accentColor = pingAccent,
+                    onOpenMonitor = onOpenMonitor?.let { cb ->
+                        {
+                            haptics.click()
+                            cb()
+                        }
+                    },
                     onCycleLayout = ::cycleLandscapeLayout,
                     onToggleHaptics = ::toggleHaptics,
                     stripWidth = rightCutoutDp.coerceAtLeast(40.dp)
@@ -2071,7 +2099,9 @@ private fun CutoutSafeAreaStrip(
     battery: BatteryTelemetry,
     splitMode: LandscapeSplitMode,
     hapticsEnabled: Boolean,
+    isMonitorActive: Boolean,
     accentColor: Color,
+    onOpenMonitor: (() -> Unit)?,
     onCycleLayout: () -> Unit,
     onToggleHaptics: () -> Unit,
     stripWidth: androidx.compose.ui.unit.Dp
@@ -2195,15 +2225,53 @@ private fun CutoutSafeAreaStrip(
 
         // Open center gap intentionally left clear for the camera punch-hole
 
-        // Bottom half (below punch-hole): Layout Ratio Cycle (70-30 / 100-0 / 0-100) + Haptic On/Off Toggle
+        // Bottom half (below punch-hole): Monitor shortcut + Layout Ratio Cycle + Haptic On/Off Toggle
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
+            if (onOpenMonitor != null) {
+                val monitorTint = if (isMonitorActive) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.88f)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isMonitorActive) Color(0xFF38BDF8).copy(alpha = 0.24f)
+                            else Color(0x55080E18)
+                        )
+                        .border(
+                            1.dp,
+                            if (isMonitorActive) Color(0xFF38BDF8).copy(alpha = 0.72f)
+                            else Color.White.copy(alpha = 0.18f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(onClick = onOpenMonitor)
+                        .padding(vertical = 5.dp, horizontal = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DesktopWindows,
+                        contentDescription = "Open Monitor",
+                        tint = monitorTint,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "MON",
+                        color = monitorTint,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.3.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
@@ -2218,19 +2286,19 @@ private fun CutoutSafeAreaStrip(
                         RoundedCornerShape(12.dp)
                     )
                     .clickable(onClick = onCycleLayout)
-                    .padding(vertical = 6.dp, horizontal = 2.dp)
+                    .padding(vertical = 5.dp, horizontal = 2.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SpaceDashboard,
                     contentDescription = "Cycle Layout (${splitMode.pillLabel})",
                     tint = if (splitMode != LandscapeSplitMode.SPLIT_70_30) accentColor else Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = splitMode.shortTop,
                     color = Color.White,
-                    fontSize = 9.sp,
-                    lineHeight = 10.sp,
+                    fontSize = 8.5.sp,
+                    lineHeight = 9.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1
@@ -2238,8 +2306,8 @@ private fun CutoutSafeAreaStrip(
                 Text(
                     text = splitMode.shortBottom,
                     color = if (splitMode != LandscapeSplitMode.SPLIT_70_30) accentColor else Color.White.copy(alpha = 0.65f),
-                    fontSize = 9.sp,
-                    lineHeight = 10.sp,
+                    fontSize = 8.5.sp,
+                    lineHeight = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1
@@ -2261,18 +2329,18 @@ private fun CutoutSafeAreaStrip(
                         RoundedCornerShape(12.dp)
                     )
                     .clickable(onClick = onToggleHaptics)
-                    .padding(vertical = 6.dp, horizontal = 2.dp)
+                    .padding(vertical = 5.dp, horizontal = 2.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Vibration,
                     contentDescription = if (hapticsEnabled) "Disable Haptics" else "Enable Haptics",
                     tint = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.36f),
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = if (hapticsEnabled) "ON" else "OFF",
                     color = if (hapticsEnabled) accentColor else Color.White.copy(alpha = 0.40f),
-                    fontSize = 8.5.sp,
+                    fontSize = 8.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1
                 )

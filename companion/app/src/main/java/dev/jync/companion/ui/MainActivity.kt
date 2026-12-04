@@ -229,11 +229,12 @@ private fun JyncCompanionApp() {
         deckFromMonitor = true
         selectedTabIndex = CompanionTab.PAD.index
     }
+    val openMonitor: () -> Unit = {
+        deckFromMonitor = false
+        selectedTabIndex = CompanionTab.MONITOR.index
+    }
     val returnToMonitor: (() -> Unit)? = if (deckFromMonitor && macDisplayState.active) {
-        {
-            deckFromMonitor = false
-            selectedTabIndex = CompanionTab.MONITOR.index
-        }
+        openMonitor
     } else {
         null
     }
@@ -275,6 +276,8 @@ private fun JyncCompanionApp() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     MacTrackpadScreen(
                         startInDeckOnly = deckFromMonitor,
+                        isMonitorActive = macDisplayState.active,
+                        onOpenMonitor = openMonitor,
                         onReturnToMonitor = returnToMonitor
                     )
                 }
@@ -309,7 +312,9 @@ private fun JyncCompanionApp() {
                             lanUdpReady = lanUdpReady,
                             lanRttMs = lanRttMs,
                             cameraState = cameraState,
+                            isMonitorActive = macDisplayState.active,
                             startPadInDeckOnly = deckFromMonitor,
+                            onOpenMonitor = openMonitor,
                             onOpenDeckFromMonitor = openDeckFromMonitor,
                             onReturnToMonitor = returnToMonitor
                         )
@@ -333,7 +338,9 @@ private fun JyncCompanionApp() {
                         lanUdpReady = lanUdpReady,
                         lanRttMs = lanRttMs,
                         cameraState = cameraState,
+                        isMonitorActive = macDisplayState.active,
                         startPadInDeckOnly = deckFromMonitor,
+                        onOpenMonitor = openMonitor,
                         onOpenDeckFromMonitor = openDeckFromMonitor,
                         onReturnToMonitor = returnToMonitor
                     )
@@ -362,7 +369,9 @@ private fun TabStageContent(
     lanUdpReady: Boolean,
     lanRttMs: Long,
     cameraState: ContinuityCameraState,
+    isMonitorActive: Boolean = false,
     startPadInDeckOnly: Boolean = false,
+    onOpenMonitor: (() -> Unit)? = null,
     onOpenDeckFromMonitor: (() -> Unit)? = null,
     onReturnToMonitor: (() -> Unit)? = null
 ) {
@@ -380,6 +389,8 @@ private fun TabStageContent(
         CompanionTab.CAMERA -> ContinuityCameraStudioView(cameraState = cameraState)
         CompanionTab.PAD -> MacTrackpadScreen(
             startInDeckOnly = startPadInDeckOnly,
+            isMonitorActive = isMonitorActive,
+            onOpenMonitor = onOpenMonitor,
             onReturnToMonitor = onReturnToMonitor
         )
     }
