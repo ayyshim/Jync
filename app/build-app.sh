@@ -25,7 +25,7 @@ fi
 
 if command -v go >/dev/null 2>&1 && [ -d "$SCRIPT_DIR/../server" ]; then
     echo "Building Go jyncd daemon..."
-    (cd "$SCRIPT_DIR/../server" && go build -buildvcs=false -o "$APP_DIR/Contents/Resources/jyncd" ./cmd/jyncd)
+    (cd "$SCRIPT_DIR/../server" && go build -buildvcs=false -ldflags "-X main.Version=v${JYNC_VERSION:-0.1.0}" -o "$APP_DIR/Contents/Resources/jyncd" ./cmd/jyncd)
 fi
 
 cat > "$APP_DIR/Contents/Info.plist" << EOF

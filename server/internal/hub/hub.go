@@ -19,6 +19,7 @@ import (
 
 	"dev.jync/server/internal/adb"
 	"dev.jync/server/internal/protocol"
+	"dev.jync/server/internal/updater"
 	"dev.jync/server/internal/ws"
 )
 
@@ -27,6 +28,7 @@ type Config struct {
 	UDPAddr  string
 	ADBPort  int
 	ADBPath  string
+	Version  string
 }
 
 type StatusSnapshot struct {
@@ -51,6 +53,7 @@ type StatusSnapshot struct {
 type Hub struct {
 	cfg     Config
 	adb     *adb.Manager
+	updater *updater.Manager
 	wsPort  int
 	udpPort int
 
@@ -132,7 +135,17 @@ func New(cfg Config) *Hub {
 		eventConns:  make(map[*ws.Conn]struct{}),
 	}
 	h.rttMs.Store(-1)
+	h.updater = updater.NewManager(cfg.Version, h.adb, h.ActiveDeviceSerial)
 	return h
+}
+
+func (h *Hub) ActiveDeviceSerial() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.activeDevice != nil {
+		return h.activeDevice.Serial
+	}
+	return ""
 }
 
 func (h *Hub) TokenHex() string                 { return h.tokenHex }
@@ -203,6 +216,9 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("/api/apps/stop", h.handleAppStop)
 	mux.HandleFunc("/api/deck", h.handleDeckGet)
 	mux.HandleFunc("/api/deck/action", h.handleDeckAction)
+	mux.HandleFunc("/api/update/status", h.handleUpdateStatus)
+	mux.HandleFunc("/api/update/check", h.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", h.handleUpdateApply)
 
 	mux.HandleFunc("/ws/mac", h.handleMacWS)
 	mux.HandleFunc("/ws/android", h.handleAndroidWS)
@@ -954,13 +970,43 @@ func (h *Hub) recordPongPayload(payload []byte) {
 // MARK: - REST API Handlers
 
 func (h *Hub) handleHealth(w http.ResponseWriter, r *http.Request) {
+	ver := h.cfg.Version
+	if ver == "" {
+		ver = "0.1.0"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"service": "jyncd",
-		"version": "0.1.0",
+		"version": ver,
 		"wsPort":  h.wsPort,
 		"udpPort": h.udpPort,
 	})
+}
+
+func (h *Hub) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.updater.Status())
+}
+
+func (h *Hub) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	st, _ := h.updater.Check(r.Context())
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *Hub) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Target string `json:"target"` // "both" | "desktop" | "companion"
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	st, err := h.updater.Apply(req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "status": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (h *Hub) handleStatus(w http.ResponseWriter, r *http.Request) {

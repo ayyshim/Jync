@@ -41,6 +41,7 @@ func main() {
 		UDPAddr:  *udpAddr,
 		ADBPort:  *adbPort,
 		ADBPath:  *adbPath,
+		Version:  Version,
 	})
 
 	var lxHost *linuxhost.Host
