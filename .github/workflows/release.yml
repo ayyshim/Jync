@@ -20,6 +20,7 @@ jobs:
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
+      version_code: ${{ steps.ver.outputs.version_code }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,8 +32,12 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           VERSION="${TAG#v}"
+          IFS='.' read -r MAJ MIN PAT <<< "${VERSION%%-*}"
+          VCODE=$(( ${MAJ:-0} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
+          if [ "$VCODE" -lt 1 ]; then VCODE=1; fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
 
       - name: Create or update GitHub Release upfront (avoids Actions artifact storage quota)
         env:
@@ -173,17 +178,22 @@ jobs:
           java-version: '17'
 
       - name: Decode optional Android release keystore
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jync-release.jks"
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/jync-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jync-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/jync-release.jks" >> "$GITHUB_ENV"
+            echo "Loaded persistent Android release keystore."
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret set — falling back to ephemeral runner debug keystore."
+          fi
 
       - name: Run unit tests and build split ABI APKs
         working-directory: companion
         env:
           JYNC_VERSION: ${{ needs.prepare-release.outputs.version }}
+          JYNC_VERSION_CODE: ${{ needs.prepare-release.outputs.version_code }}
           JYNC_SPLIT_APKS: 'true'
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
