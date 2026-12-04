@@ -9,8 +9,15 @@ import ObjectiveC.runtime
 /// Releasing an instance cleanly tears down the virtual display and lets macOS
 /// move any open windows back to the remaining monitors.
 public final class VirtualDisplayBridge: @unchecked Sendable {
-    private static let serialLock = NSLock()
-    private static var nextSerialNumber: UInt32 = 0x2100
+    // Stable hardware identity so macOS WindowServer remembers your exact display arrangement
+    // (position relative to D1/D2) across every Extend session and reboot.
+    private static let stableVendorID: UInt32 = 0x4A59
+    private static let stableProductID: UInt32 = 0x0001
+    private static let stableSerialNumber: UInt32 = 0x4A590001
+
+    private static let originXKey = "jync.virtualDisplay.originX"
+    private static let originYKey = "jync.virtualDisplay.originY"
+    private static let hasSavedOriginKey = "jync.virtualDisplay.hasSavedOrigin"
 
     public let displayID: CGDirectDisplayID
     public let width: Int
@@ -39,29 +46,22 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
             return nil
         }
 
-        // Use a unique monotonically increasing serial number per creation so back-to-back
-        // Stop → Extend restarts never collide with an in-flight WindowServer teardown.
-        Self.serialLock.lock()
-        Self.nextSerialNumber &+= 1
-        let serial = Self.nextSerialNumber
-        Self.serialLock.unlock()
-
         // Match physical size proportionally (~100 PPI) so macOS scales UI cleanly
         // and never rejects extreme physical aspect ratios.
         let mmWidth = max(200.0, Double(clampedW) * 0.25)
         let mmHeight = max(120.0, Double(clampedH) * 0.25)
 
-        let dispatchQueue = DispatchQueue(label: "dev.jync.virtual-display.\(serial)")
+        let dispatchQueue = DispatchQueue(label: "dev.jync.virtual-display")
 
         let descriptor = descClass.init()
         Self.callObjSetter(descriptor, "setName:", name as NSString)
         Self.callUInt32Setter(descriptor, "setMaxPixelsWide:", UInt32(max(clampedW, 1920)))
         Self.callUInt32Setter(descriptor, "setMaxPixelsHigh:", UInt32(max(clampedH, 1200)))
         Self.callSizeSetter(descriptor, "setSizeInMillimeters:", CGSize(width: mmWidth, height: mmHeight))
-        Self.callUInt32Setter(descriptor, "setVendorID:", 0x4A59)
-        Self.callUInt32Setter(descriptor, "setProductID:", 0x0001)
-        Self.callUInt32Setter(descriptor, "setSerialNum:", serial)
-        Self.callUInt32Setter(descriptor, "setSerialNumber:", serial)
+        Self.callUInt32Setter(descriptor, "setVendorID:", Self.stableVendorID)
+        Self.callUInt32Setter(descriptor, "setProductID:", Self.stableProductID)
+        Self.callUInt32Setter(descriptor, "setSerialNum:", Self.stableSerialNumber)
+        Self.callUInt32Setter(descriptor, "setSerialNumber:", Self.stableSerialNumber)
         Self.callObjSetter(descriptor, "setDispatchQueue:", dispatchQueue)
         Self.callObjSetter(descriptor, "setQueue:", dispatchQueue)
         // Standard Rec.709 / sRGB chromaticity primaries
@@ -107,6 +107,60 @@ public final class VirtualDisplayBridge: @unchecked Sendable {
         self.displayID = did
         self.width = clampedW
         self.height = clampedH
+    }
+
+    /// Saves the current CoreGraphics origin of `"Jync Display"` so arrangement is always preserved.
+    public func saveCurrentOrigin() {
+        let bounds = CGDisplayBounds(displayID)
+        guard !bounds.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(Int(bounds.origin.x.rounded()), forKey: Self.originXKey)
+        defaults.set(Int(bounds.origin.y.rounded()), forKey: Self.originYKey)
+        defaults.set(true, forKey: Self.hasSavedOriginKey)
+    }
+
+    /// Restores the user's saved display origin (or on first-ever Extend, places `"Jync Display"`
+    /// cleanly to the right of the rightmost physical monitor rather than wedged between D1 and D2).
+    public func restoreArrangementIfNeeded() {
+        let currentBounds = CGDisplayBounds(displayID)
+        guard !currentBounds.isEmpty else { return }
+
+        let defaults = UserDefaults.standard
+        let targetX: Int32
+        let targetY: Int32
+
+        if defaults.bool(forKey: Self.hasSavedOriginKey) {
+            targetX = Int32(defaults.integer(forKey: Self.originXKey))
+            targetY = Int32(defaults.integer(forKey: Self.originYKey))
+            if abs(Int32(currentBounds.origin.x.rounded()) - targetX) <= 2 &&
+                abs(Int32(currentBounds.origin.y.rounded()) - targetY) <= 2 {
+                return
+            }
+        } else {
+            // First-ever Extend: place cleanly to the right of all physical displays so macOS
+            // never splits existing dual monitors apart.
+            var onlineIDs = [CGDirectDisplayID](repeating: 0, count: 16)
+            var count: UInt32 = 0
+            CGGetOnlineDisplayList(16, &onlineIDs, &count)
+            var maxRight: CGFloat = 0
+            var alignedY: CGFloat = 0
+            for i in 0..<Int(count) {
+                let id = onlineIDs[i]
+                if id == displayID { continue }
+                let b = CGDisplayBounds(id)
+                if b.maxX >= maxRight {
+                    maxRight = b.maxX
+                    alignedY = b.minY
+                }
+            }
+            targetX = Int32(maxRight.rounded())
+            targetY = Int32(alignedY.rounded())
+        }
+
+        var configRef: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configRef) == .success, let cfg = configRef else { return }
+        CGConfigureDisplayOrigin(cfg, displayID, targetX, targetY)
+        CGCompleteDisplayConfiguration(cfg, .permanently)
     }
 
     // MARK: - Verified Objective-C Runtime IMP Invokers

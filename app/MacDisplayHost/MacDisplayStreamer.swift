@@ -47,7 +47,12 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshDisplays(broadcast: true)
+                guard let self else { return }
+                if let vdisp = self.virtualDisplay, self.isStreaming {
+                    vdisp.saveCurrentOrigin()
+                    self.setStreamedDisplay(id: vdisp.displayID, bounds: CGDisplayBounds(vdisp.displayID))
+                }
+                self.refreshDisplays(broadcast: true)
             }
         }
 
@@ -138,9 +143,17 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
         startGeneration &+= 1
         let gen = startGeneration
 
+        let hadVirtualDisplay = (virtualDisplay != nil)
         await stopInternal(broadcast: false)
         lastError = nil
         activeMode = mode
+
+        // When restarting Extend back-to-back with the same stable serial number, give
+        // WindowServer a brief moment to finish unregistering the previous virtual display.
+        if hadVirtualDisplay && mode == .extend {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard gen == startGeneration else { return }
+        }
 
         let granted = CGPreflightScreenCaptureAccess()
         screenRecordingGranted = granted
@@ -160,13 +173,26 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
 
         if mode == .extend {
             statusMessage = "Creating virtual Jync Display…"
-            guard let vdisp = VirtualDisplayBridge(
+            var created = VirtualDisplayBridge(
                 name: "Jync Display",
                 width: streamWidth,
                 height: streamHeight,
                 refreshRate: Double(targetFPS),
                 hiDPI: false
-            ) else {
+            )
+            if created == nil {
+                // Retry once if WindowServer is still finalizing a recent teardown
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard gen == startGeneration else { return }
+                created = VirtualDisplayBridge(
+                    name: "Jync Display",
+                    width: streamWidth,
+                    height: streamHeight,
+                    refreshRate: Double(targetFPS),
+                    hiDPI: false
+                )
+            }
+            guard let vdisp = created else {
                 statusMessage = "Virtual display unavailable"
                 lastError = "Could not create virtual display on this macOS version. Try Mirror D1/D2."
                 broadcastState()
@@ -176,8 +202,11 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
             targetDisplayID = vdisp.displayID
             streamWidth = vdisp.width
             streamHeight = vdisp.height
-            // Give WindowServer a brief moment to register the new virtual display in SCShareableContent
+            // Give WindowServer a brief moment to register the new virtual display, then restore arrangement
             try? await Task.sleep(nanoseconds: 320_000_000)
+            guard gen == startGeneration else { return }
+            vdisp.restoreArrangementIfNeeded()
+            try? await Task.sleep(nanoseconds: 80_000_000)
             guard gen == startGeneration else { return }
         } else {
             let physical = orderedPhysicalScreens()
@@ -307,6 +336,7 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
         setActiveEncoder(nil)
         encoder?.invalidate()
         encoder = nil
+        virtualDisplay?.saveCurrentOrigin()
         virtualDisplay = nil
         setStreamedDisplay(id: 0, bounds: nil)
         isStreaming = false
@@ -322,6 +352,7 @@ public final class MacDisplayStreamer: NSObject, ObservableObject {
         setActiveEncoder(nil)
         encoder?.invalidate()
         encoder = nil
+        virtualDisplay?.saveCurrentOrigin()
         virtualDisplay = nil
         setStreamedDisplay(id: 0, bounds: nil)
         isStreaming = false
