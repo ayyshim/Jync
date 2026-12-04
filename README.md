@@ -166,6 +166,10 @@ Open **Jync Control Center** (on either macOS or Omarchy Linux) and click **Chec
 - **Desktop only** (`Jync.app` on macOS, `jyncd` on Omarchy)
 - **Companion APK only** (installed over ADB)
 
+<div align="center">
+  <img src="assets/screenshots/control-center-updater.png" alt="Jync 1-Click Self-Updater" width="360" />
+</div>
+
 ---
 
 ## Building from Source
