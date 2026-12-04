@@ -126,7 +126,12 @@ jobs:
 
       - name: Run macOS Swift tests
         working-directory: app
-        run: swift test
+        run: |
+          if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
+            arch -arm64 swift test
+          else
+            swift test
+          fi
 
       - name: Build Jync.app, package .dmg, and upload directly to Release
         env:
@@ -141,9 +146,15 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           TAG="${{ needs.prepare-release.outputs.tag }}"
-          DMG="app/dist/Jync-${TAG}-macos-$(uname -m).dmg"
+          RUN_PREFIX=""
+          ARCH="$(uname -m)"
+          if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
+            RUN_PREFIX="arch -arm64"
+            ARCH="arm64"
+          fi
+          DMG="app/dist/Jync-${TAG}-macos-${ARCH}.dmg"
           chmod +x app/build-app.sh app/build-dmg.sh
-          ./app/build-app.sh release
+          $RUN_PREFIX ./app/build-app.sh release
 
           if [ -n "$APPLE_CERT_BASE64" ] && [ -n "$APPLE_SIGN_IDENTITY" ]; then
             echo "Signing Jync.app with Developer ID certificate..."
@@ -157,7 +168,7 @@ jobs:
             codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" app/dist/Jync.app
           fi
 
-          ./app/build-dmg.sh "$TAG" "$DMG"
+          $RUN_PREFIX ./app/build-dmg.sh "$TAG" "$DMG"
 
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
             echo "Notarizing and stapling DMG..."
