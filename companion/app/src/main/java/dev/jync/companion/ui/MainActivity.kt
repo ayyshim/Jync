@@ -164,10 +164,7 @@ private val JyncDarkColors = darkColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_SECURE
-        )
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -296,6 +293,7 @@ private fun JyncCompanionApp() {
                     FrostedLandscapeNavRail(
                         selected = selectedTab,
                         isMonitorActive = macDisplayState.active,
+                        isCameraActive = cameraState.active,
                         onSelect = {
                             if (it != CompanionTab.PAD) deckFromMonitor = false
                             selectedTabIndex = it.index
@@ -349,6 +347,7 @@ private fun JyncCompanionApp() {
                 FrostedBottomNavBar(
                     selected = selectedTab,
                     isMonitorActive = macDisplayState.active,
+                    isCameraActive = cameraState.active,
                     onSelect = {
                         if (it != CompanionTab.PAD) deckFromMonitor = false
                         selectedTabIndex = it.index
@@ -1182,6 +1181,7 @@ private fun applyCenterCropTransform(
 private fun FrostedBottomNavBar(
     selected: CompanionTab,
     isMonitorActive: Boolean,
+    isCameraActive: Boolean,
     onSelect: (CompanionTab) -> Unit
 ) {
     Column(
@@ -1199,7 +1199,10 @@ private fun FrostedBottomNavBar(
         ) {
             CompanionTab.entries.forEach { tab ->
                 val isSelected = tab == selected
-                val showMonitorGlow = tab == CompanionTab.MONITOR && isMonitorActive && !isSelected
+                val showActiveGlow = !isSelected && (
+                    (tab == CompanionTab.MONITOR && isMonitorActive) ||
+                        (tab == CompanionTab.CAMERA && isCameraActive)
+                    )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1213,18 +1216,18 @@ private fun FrostedBottomNavBar(
                     NavTabIcon(
                         tab = tab,
                         isSelected = isSelected,
-                        showGradientGlow = showMonitorGlow,
+                        showGradientGlow = showActiveGlow,
                         size = 20.dp
                     )
                     Text(
                         text = tab.label,
                         color = when {
                             isSelected -> Color.White
-                            showMonitorGlow -> Color(0xFFBAE6FD)
+                            showActiveGlow -> Color(0xFFBAE6FD)
                             else -> Color.White.copy(alpha = 0.50f)
                         },
                         fontSize = 11.sp,
-                        fontWeight = if (isSelected || showMonitorGlow) FontWeight.SemiBold else FontWeight.Medium
+                        fontWeight = if (isSelected || showActiveGlow) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
             }
@@ -1236,6 +1239,7 @@ private fun FrostedBottomNavBar(
 private fun FrostedLandscapeNavRail(
     selected: CompanionTab,
     isMonitorActive: Boolean,
+    isCameraActive: Boolean,
     onSelect: (CompanionTab) -> Unit
 ) {
     Row(modifier = Modifier.fillMaxHeight()) {
@@ -1250,7 +1254,10 @@ private fun FrostedLandscapeNavRail(
         ) {
             CompanionTab.entries.forEach { tab ->
                 val isSelected = tab == selected
-                val showMonitorGlow = tab == CompanionTab.MONITOR && isMonitorActive && !isSelected
+                val showActiveGlow = !isSelected && (
+                    (tab == CompanionTab.MONITOR && isMonitorActive) ||
+                        (tab == CompanionTab.CAMERA && isCameraActive)
+                    )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1264,18 +1271,18 @@ private fun FrostedLandscapeNavRail(
                     NavTabIcon(
                         tab = tab,
                         isSelected = isSelected,
-                        showGradientGlow = showMonitorGlow,
+                        showGradientGlow = showActiveGlow,
                         size = 19.dp
                     )
                     Text(
                         text = tab.label,
                         color = when {
                             isSelected -> Color.White
-                            showMonitorGlow -> Color(0xFFBAE6FD)
+                            showActiveGlow -> Color(0xFFBAE6FD)
                             else -> Color.White.copy(alpha = 0.50f)
                         },
                         fontSize = 9.5.sp,
-                        fontWeight = if (isSelected || showMonitorGlow) FontWeight.SemiBold else FontWeight.Medium
+                        fontWeight = if (isSelected || showActiveGlow) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
             }
