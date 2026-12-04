@@ -22,32 +22,37 @@ const (
 )
 
 const (
-	ChanControl       byte = 0x01
-	ChanScreenVideo   byte = 0x02
-	ChanCameraVideo   byte = 0x03
-	ChanNotifications byte = 0x04
-	ChanInput         byte = 0x05
+	ChanControl         byte = 0x01
+	ChanScreenVideo     byte = 0x02
+	ChanCameraVideo     byte = 0x03
+	ChanNotifications   byte = 0x04
+	ChanInput           byte = 0x05
+	ChanMacDisplayVideo byte = 0x06
 )
 
 const (
-	CtrlHello          byte = 0x01
-	CtrlPing           byte = 0x02
-	CtrlPong           byte = 0x03
-	CtrlLanConfig      byte = 0x04
-	CtrlAppCatalogReq  byte = 0x10
-	CtrlAppCatalogRes  byte = 0x11
-	CtrlLaunchApp      byte = 0x12
-	CtrlScreenStart    byte = 0x13
-	CtrlScreenStop     byte = 0x14
-	CtrlScreenKeyframe byte = 0x15
-	CtrlForegroundApp  byte = 0x16
-	CtrlCameraStart    byte = 0x20
-	CtrlCameraStop     byte = 0x21
-	CtrlCameraControl  byte = 0x22
-	CtrlCameraState    byte = 0x23
-	CtrlClipboardSync  byte = 0x30
-	CtrlDeckState      byte = 0x40
-	CtrlDeckAction     byte = 0x41
+	CtrlHello              byte = 0x01
+	CtrlPing               byte = 0x02
+	CtrlPong               byte = 0x03
+	CtrlLanConfig          byte = 0x04
+	CtrlAppCatalogReq      byte = 0x10
+	CtrlAppCatalogRes      byte = 0x11
+	CtrlLaunchApp          byte = 0x12
+	CtrlScreenStart        byte = 0x13
+	CtrlScreenStop         byte = 0x14
+	CtrlScreenKeyframe     byte = 0x15
+	CtrlForegroundApp      byte = 0x16
+	CtrlCameraStart        byte = 0x20
+	CtrlCameraStop         byte = 0x21
+	CtrlCameraControl      byte = 0x22
+	CtrlCameraState        byte = 0x23
+	CtrlClipboardSync      byte = 0x30
+	CtrlDeckState          byte = 0x40
+	CtrlDeckAction         byte = 0x41
+	CtrlMacDisplayStart    byte = 0x50
+	CtrlMacDisplayStop     byte = 0x51
+	CtrlMacDisplayState    byte = 0x52
+	CtrlMacDisplayKeyframe byte = 0x53
 )
 
 var (

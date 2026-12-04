@@ -76,10 +76,12 @@ type Hub struct {
 	macVideo  chan []byte
 	macCancel context.CancelFunc
 
-	// Direct LAN WebSocket to Android (control, Deck, notifications, RTT pings)
-	lanWSMu   sync.Mutex
-	lanWSConn *ws.Conn
-	lanWSSend chan []byte
+	// Direct LAN WebSocket to Android (prioritized: control/deck/notifications > droppable Mac Display video)
+	lanWSMu     sync.Mutex
+	lanWSConn   *ws.Conn
+	lanWSSend   chan []byte
+	lanWSVideo  chan []byte
+	lanWSCancel context.CancelFunc
 
 	// ADB loopback TCP socket to Android (video + LAN bootstrap + fallback)
 	adbMu   sync.Mutex
@@ -413,10 +415,14 @@ func (h *Hub) handleAndroidWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.closeLanWSConn()
+	ctx, cancel := context.WithCancel(context.Background())
 	sendCh := make(chan []byte, 128)
+	vidCh := make(chan []byte, 4) // droppable Mac->Android video queue so control/Deck never lag
 	h.lanWSMu.Lock()
 	h.lanWSConn = conn
 	h.lanWSSend = sendCh
+	h.lanWSVideo = vidCh
+	h.lanWSCancel = cancel
 	h.lanWSMu.Unlock()
 
 	log.Printf("[jyncd] Android Companion connected directly via LAN WebSocket (%s)", conn.RemoteAddr())
@@ -425,19 +431,42 @@ func (h *Hub) handleAndroidWS(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for b := range sendCh {
-			if err := conn.WriteBinary(b); err != nil {
+		for {
+			// Strict priority: always drain control/Deck/notifications before Mac Display video!
+			select {
+			case <-ctx.Done():
 				return
+			case b := <-sendCh:
+				if err := conn.WriteBinary(b); err != nil {
+					return
+				}
+				continue
+			default:
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case b := <-sendCh:
+				if err := conn.WriteBinary(b); err != nil {
+					return
+				}
+			case b := <-vidCh:
+				if err := conn.WriteBinary(b); err != nil {
+					return
+				}
 			}
 		}
 	}()
 
 	defer func() {
+		cancel()
 		h.lanWSMu.Lock()
 		if h.lanWSConn == conn {
 			h.lanWSConn = nil
-			close(sendCh)
 			h.lanWSSend = nil
+			h.lanWSVideo = nil
+			h.lanWSCancel = nil
 		}
 		h.lanWSMu.Unlock()
 		_ = conn.Close()
@@ -571,8 +600,39 @@ func (h *Hub) forwardToMac(frame protocol.WireFrame) {
 func (h *Hub) forwardToAndroid(frame protocol.WireFrame) {
 	raw := frame.Encode()
 
+	// Dedicated low-latency droppable lane for Mac -> Android Display H.264 stream over Direct LAN WS!
+	if frame.Channel == protocol.ChanMacDisplayVideo {
+		h.lanWSMu.Lock()
+		vidCh := h.lanWSVideo
+		h.lanWSMu.Unlock()
+		if vidCh != nil {
+			if frame.Type <= 0x03 {
+				// Preserve SPS/PPS (0x01/0x02) and IDR keyframes (0x03) by evicting oldest delta if full
+				select {
+				case vidCh <- raw:
+				default:
+					select {
+					case <-vidCh:
+					default:
+					}
+					select {
+					case vidCh <- raw:
+					default:
+					}
+				}
+			} else {
+				// Drop delta frame under backpressure to keep glass-to-glass latency ultra-low
+				select {
+				case vidCh <- raw:
+				default:
+				}
+			}
+			return
+		}
+	}
+
 	// Prefer Direct LAN WebSocket for Control, Deck, Notifications, and Mac->Android Input!
-	if frame.Channel != protocol.ChanScreenVideo && frame.Channel != protocol.ChanCameraVideo {
+	if frame.Channel != protocol.ChanScreenVideo && frame.Channel != protocol.ChanCameraVideo && frame.Channel != protocol.ChanMacDisplayVideo {
 		h.lanWSMu.Lock()
 		ch := h.lanWSSend
 		if ch != nil {
@@ -586,7 +646,7 @@ func (h *Hub) forwardToAndroid(frame protocol.WireFrame) {
 		h.lanWSMu.Unlock()
 	}
 
-	// Fallback (or video control) over ADB loopback TCP stream.
+	// Fallback (or video when LAN WS is down) over ADB loopback TCP stream.
 	h.adbMu.Lock()
 	ch := h.adbSend
 	if ch != nil {
@@ -1115,12 +1175,14 @@ func (h *Hub) closeMacConn() {
 func (h *Hub) closeLanWSConn() {
 	h.lanWSMu.Lock()
 	c := h.lanWSConn
-	ch := h.lanWSSend
+	cancel := h.lanWSCancel
 	h.lanWSConn = nil
 	h.lanWSSend = nil
+	h.lanWSVideo = nil
+	h.lanWSCancel = nil
 	h.lanWSMu.Unlock()
-	if ch != nil {
-		close(ch)
+	if cancel != nil {
+		cancel()
 	}
 	if c != nil {
 		_ = c.Close()
