@@ -1,7 +1,6 @@
 package linuxhost
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -12,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +23,7 @@ const (
 	VideoFrameIDR   byte = 0x03
 	VideoFrameDelta byte = 0x04
 
-	virtualOutputName = "Jync-Display"
+	defaultVirtualOutputName = "Jync-Display"
 )
 
 type DisplayInfo struct {
@@ -33,6 +33,22 @@ type DisplayInfo struct {
 	Width     int    `json:"width"`
 	Height    int    `json:"height"`
 	IsVirtual bool   `json:"isVirtual"`
+}
+
+// MonitorLayoutItem exposes full Hyprland monitor geometry for the Control Center arrangement canvas.
+type MonitorLayoutItem struct {
+	Index       int     `json:"index"`
+	ID          int     `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	X           int     `json:"x"`
+	Y           int     `json:"y"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	RefreshRate float64 `json:"refreshRate"`
+	Scale       float64 `json:"scale"`
+	IsVirtual   bool    `json:"isVirtual"`
+	IsStreaming bool    `json:"isStreaming"`
 }
 
 type DisplayStartRequest struct {
@@ -64,19 +80,24 @@ type savedDisplayPos struct {
 // DisplayStreamer streams either a native Hyprland headless virtual display (`Extend`) or
 // any physical Hyprland monitor (`Mirror` D1/D2/...) as low-latency Annex-B H.264 to Android.
 type DisplayStreamer struct {
-	mu           sync.RWMutex
-	hypr         *HyprlandClient
-	send         func(protocol.WireFrame)
-	state        DisplayStateEvent
-	targetOutput string
-	isVirtual    bool
-	streamCancel context.CancelFunc
-	streamCmd    *exec.Cmd
+	mu                sync.RWMutex
+	hypr              *HyprlandClient
+	send              func(protocol.WireFrame)
+	state             DisplayStateEvent
+	layout            []MonitorLayoutItem
+	targetOutput      string
+	virtualOutputName string
+	isVirtual         bool
+	streamCancel      context.CancelFunc
+	streamCmd         *exec.Cmd
 
 	cachedConfig []byte
 	cachedIDR    []byte
 	cachedIDRPts uint64
 
+	previewMu     sync.Mutex
+	previewJPEG   []byte
+	previewTime   time.Time
 	posConfigPath string
 }
 
@@ -100,6 +121,22 @@ func (d *DisplayStreamer) State() DisplayStateEvent {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.state
+}
+
+func (d *DisplayStreamer) Layout() []MonitorLayoutItem {
+	d.RefreshDisplays(false)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]MonitorLayoutItem, len(d.layout))
+	copy(out, d.layout)
+	return out
+}
+
+func (d *DisplayStreamer) isVirtualNameLocked(name string) bool {
+	if name == defaultVirtualOutputName || strings.HasPrefix(name, "HEADLESS-") {
+		return true
+	}
+	return d.virtualOutputName != "" && name == d.virtualOutputName
 }
 
 // ActiveDisplayBounds returns the streamed monitor's bounds and the full Hyprland desktop bounds
@@ -141,32 +178,126 @@ func (d *DisplayStreamer) ActiveDisplayBounds() (*DisplayRect, DisplayRect) {
 
 func (d *DisplayStreamer) RefreshDisplays(broadcast bool) {
 	mons, _ := d.hypr.Monitors()
+	d.mu.RLock()
+	activeOut := d.targetOutput
+	activeNow := d.state.Active
+	vName := d.virtualOutputName
+	d.mu.RUnlock()
+
 	physical := make([]DisplayInfo, 0, len(mons))
+	layout := make([]MonitorLayoutItem, 0, len(mons))
+	physIdx := 0
+
 	for _, m := range mons {
-		if m.Name == virtualOutputName {
+		isVirt := m.Name == defaultVirtualOutputName || strings.HasPrefix(m.Name, "HEADLESS-") || (vName != "" && m.Name == vName)
+		scale := m.Scale
+		if scale <= 0 {
+			scale = 1
+		}
+		if isVirt {
 			d.saveVirtualPos(m.X, m.Y)
+			layout = append(layout, MonitorLayoutItem{
+				Index:       0,
+				ID:          m.ID,
+				Name:        m.Name,
+				Description: "Jync Display",
+				X:           m.X,
+				Y:           m.Y,
+				Width:       m.Width,
+				Height:      m.Height,
+				RefreshRate: m.RefreshRate,
+				Scale:       scale,
+				IsVirtual:   true,
+				IsStreaming: activeNow && activeOut == m.Name,
+			})
 			continue
 		}
-		idx := len(physical) + 1
+		physIdx++
 		name := m.Description
 		if name == "" {
 			name = m.Name
 		}
 		physical = append(physical, DisplayInfo{
-			Index:     idx,
+			Index:     physIdx,
 			DisplayID: uint32(m.ID + 1),
 			Name:      name,
 			Width:     m.Width,
 			Height:    m.Height,
 			IsVirtual: false,
 		})
+		layout = append(layout, MonitorLayoutItem{
+			Index:       physIdx,
+			ID:          m.ID,
+			Name:        m.Name,
+			Description: name,
+			X:           m.X,
+			Y:           m.Y,
+			Width:       m.Width,
+			Height:      m.Height,
+			RefreshRate: m.RefreshRate,
+			Scale:       scale,
+			IsVirtual:   false,
+			IsStreaming: activeNow && activeOut == m.Name,
+		})
 	}
 	d.mu.Lock()
 	d.state.Displays = physical
+	d.layout = layout
 	d.mu.Unlock()
 	if broadcast {
 		d.BroadcastState()
 	}
+}
+
+// ArrangeMonitors applies dragged monitor coordinates live in Hyprland and persists Jync virtual display origin.
+func (d *DisplayStreamer) ArrangeMonitors(updates []MonitorLayoutUpdate) error {
+	if err := d.hypr.ApplyMonitorLayout(updates); err != nil {
+		return err
+	}
+	d.mu.RLock()
+	vName := d.virtualOutputName
+	d.mu.RUnlock()
+	for _, u := range updates {
+		if u.Name == defaultVirtualOutputName || strings.HasPrefix(u.Name, "HEADLESS-") || (vName != "" && u.Name == vName) {
+			d.saveVirtualPos(u.X, u.Y)
+		}
+	}
+	time.Sleep(120 * time.Millisecond)
+	d.RefreshDisplays(true)
+	return nil
+}
+
+// CapturePreviewJPEG captures a lightweight thumbnail of the active streamed display via `grim` (cached 250ms).
+func (d *DisplayStreamer) CapturePreviewJPEG() ([]byte, error) {
+	d.mu.RLock()
+	active := d.state.Active
+	outName := d.targetOutput
+	d.mu.RUnlock()
+	if !active || outName == "" {
+		return nil, fmt.Errorf("no active display stream")
+	}
+
+	d.previewMu.Lock()
+	defer d.previewMu.Unlock()
+	if len(d.previewJPEG) > 0 && time.Since(d.previewTime) < 250*time.Millisecond {
+		return d.previewJPEG, nil
+	}
+
+	grimPath, err := exec.LookPath("grim")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, grimPath, "-o", outName, "-t", "jpeg", "-q", "55", "-s", "0.35", "-")
+	cmd.Env = d.hypr.CommandEnv()
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return nil, fmt.Errorf("grim capture failed: %v", err)
+	}
+	d.previewJPEG = out
+	d.previewTime = time.Now()
+	return out, nil
 }
 
 func (d *DisplayStreamer) HandleControlFrame(frame protocol.WireFrame) {
@@ -209,16 +340,16 @@ func (d *DisplayStreamer) Start(req DisplayStartRequest) {
 	if fps <= 0 {
 		fps = 60
 	}
-	if fps > 120 {
-		fps = 120
+	if fps > 60 {
+		fps = 60
 	}
 	bitrate := req.Bitrate
 	if bitrate <= 0 {
-		bitrate = 8_000_000
+		bitrate = 6_000_000
 	}
 
 	if !d.hypr.Available() {
-		d.setError(mode, "Hyprland IPC not detected (HYPRLAND_INSTANCE_SIGNATURE missing).")
+		d.setError(mode, "Hyprland IPC not detected — verify Hyprland is running in this user session.")
 		return
 	}
 
@@ -226,18 +357,15 @@ func (d *DisplayStreamer) Start(req DisplayStartRequest) {
 	var activeIdx int
 
 	if mode == "extend" {
-		// Native Hyprland headless virtual display — zero kernel hacks, clean teardown!
-		if _, err := d.hypr.Run("output", "create", "headless", virtualOutputName); err != nil {
-			d.setError(mode, fmt.Sprintf("Failed to create Hyprland virtual display: %v", err))
+		createdName, err := d.createVirtualHeadlessOutput(width, height, fps)
+		if err != nil {
+			d.setError(mode, err.Error())
 			return
 		}
-		posStr := d.preferredVirtualPosString()
-		spec := fmt.Sprintf("%s,%dx%d@%d,%s,1", virtualOutputName, width, height, fps, posStr)
-		if _, err := d.hypr.Run("keyword", "monitor", spec); err != nil {
-			log.Printf("[jync-linux] monitor keyword warning: %v", err)
-		}
-		time.Sleep(250 * time.Millisecond)
-		outputName = virtualOutputName
+		outputName = createdName
+		d.mu.Lock()
+		d.virtualOutputName = createdName
+		d.mu.Unlock()
 		d.RefreshDisplays(false)
 		d.mu.RLock()
 		activeIdx = len(d.state.Displays) + 1
@@ -250,7 +378,7 @@ func (d *DisplayStreamer) Start(req DisplayStartRequest) {
 		}
 		var physical []HyprMonitor
 		for _, m := range mons {
-			if m.Name != virtualOutputName {
+			if m.Name != defaultVirtualOutputName && !strings.HasPrefix(m.Name, "HEADLESS-") {
 				physical = append(physical, m)
 			}
 		}
@@ -272,30 +400,19 @@ func (d *DisplayStreamer) Start(req DisplayStartRequest) {
 		activeIdx = idx
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cmd, stdout, err := buildCaptureCommand(ctx, outputName, width, height, fps, bitrate)
-	if err != nil {
-		cancel()
+	if _, err := exec.LookPath("wf-recorder"); err != nil {
 		if mode == "extend" {
-			_, _ = d.hypr.Run("output", "remove", virtualOutputName)
+			_, _ = d.hypr.Run("output", "remove", outputName)
 		}
-		d.setError(mode, err.Error())
+		d.setError(mode, "wf-recorder not installed — run `sudo pacman -S wf-recorder`")
 		return
 	}
 
-	if err := cmd.Start(); err != nil {
-		cancel()
-		if mode == "extend" {
-			_, _ = d.hypr.Run("output", "remove", virtualOutputName)
-		}
-		d.setError(mode, fmt.Sprintf("Failed to start capture (%v)", err))
-		return
-	}
+	ctx, cancel := context.WithCancel(context.Background())
 
 	idxCopy := activeIdx
 	d.mu.Lock()
 	d.streamCancel = cancel
-	d.streamCmd = cmd
 	d.targetOutput = outputName
 	d.isVirtual = (mode == "extend")
 	d.cachedConfig = nil
@@ -310,8 +427,201 @@ func (d *DisplayStreamer) Start(req DisplayStartRequest) {
 	d.state.ErrorMessage = ""
 	d.mu.Unlock()
 
+	d.RefreshDisplays(false)
 	d.BroadcastState()
-	go d.streamAnnexBLoop(ctx, cmd, stdout)
+
+	go d.runCaptureWithFallback(ctx, mode, outputName, width, height, fps, bitrate)
+}
+
+func (d *DisplayStreamer) createVirtualHeadlessOutput(width, height, fps int) (string, error) {
+	beforeMons, _ := d.hypr.Monitors()
+	existing := make(map[string]bool, len(beforeMons))
+	for _, m := range beforeMons {
+		existing[m.Name] = true
+		// Clean up any leftover Jync-Display from an earlier crash
+		if m.Name == defaultVirtualOutputName {
+			_, _ = d.hypr.Run("output", "remove", m.Name)
+			time.Sleep(150 * time.Millisecond)
+			delete(existing, m.Name)
+		}
+	}
+
+	// Hyprland >= 0.42 supports custom name; older versions require 0 name args and assign HEADLESS-N.
+	if out, err := d.hypr.Run("output", "create", "headless", defaultVirtualOutputName); err != nil {
+		log.Printf("[jync-linux] named headless output failed (%v: %s), retrying unnamed headless", err, strings.TrimSpace(string(out)))
+		if out2, err2 := d.hypr.Run("output", "create", "headless"); err2 != nil {
+			return "", fmt.Errorf("Failed to create Hyprland virtual display: %v (%s)", err2, strings.TrimSpace(string(out2)))
+		}
+	}
+
+	// Poll Hyprland for the newly created headless output name (up to 1.5s)
+	createdName := ""
+	for attempt := 0; attempt < 15; attempt++ {
+		time.Sleep(100 * time.Millisecond)
+		mons, err := d.hypr.Monitors()
+		if err != nil {
+			continue
+		}
+		for _, m := range mons {
+			if m.Name == defaultVirtualOutputName || (!existing[m.Name] && strings.HasPrefix(m.Name, "HEADLESS-")) {
+				createdName = m.Name
+				break
+			}
+		}
+		if createdName != "" {
+			break
+		}
+	}
+	if createdName == "" {
+		return "", fmt.Errorf("Hyprland created headless output but it did not appear in `hyprctl monitors`")
+	}
+
+	posStr := d.preferredVirtualPosString()
+	spec := fmt.Sprintf("%s,%dx%d@%d,%s,1", createdName, width, height, fps, posStr)
+	if out, err := d.hypr.Run("keyword", "monitor", spec); err != nil {
+		log.Printf("[jync-linux] monitor keyword warning (%s): %v (%s)", spec, err, strings.TrimSpace(string(out)))
+	}
+	time.Sleep(250 * time.Millisecond)
+	log.Printf("[jync-linux] Virtual display ready: %s (%dx%d@%d at %s)", createdName, width, height, fps, posStr)
+	return createdName, nil
+}
+
+// runCaptureWithFallback launches `wf-recorder` with low-latency baseline H.264 flags and
+// automatically retries with minimal compatible flags if an encoder option is rejected.
+func (d *DisplayStreamer) runCaptureWithFallback(ctx context.Context, mode, outputName string, width, height, fps, bitrate int) {
+	kbps := bitrate / 1000
+	if kbps < 2000 {
+		kbps = 2000
+	}
+	env := d.hypr.CommandEnv()
+
+	profiles := [][]string{
+		// Profile 1: Ultra-low-latency libx264 yuv420p (universal across Intel/AMD/NVIDIA & headless outputs)
+		{
+			"-y",
+			"-o", outputName,
+			"-m", "h264",
+			"-f", "-",
+			"-c", "libx264",
+			"-x", "yuv420p",
+			"-F", fmt.Sprintf("fps=%d", fps),
+			"-p", "preset=ultrafast",
+			"-p", "tune=zerolatency",
+			"-p", "profile=baseline",
+			"-p", fmt.Sprintf("x264-params=keyint=%d:min-keyint=%d:scenecut=0:vbv-maxrate=%d:vbv-bufsize=%d:repeat-headers=1", fps, fps, kbps, kbps/2),
+		},
+		// Profile 2: Minimal fallback without -F or x264-params (in case older wf-recorder/ffmpeg rejects them)
+		{
+			"-y",
+			"-o", outputName,
+			"-m", "h264",
+			"-f", "-",
+			"-c", "libx264",
+			"-x", "yuv420p",
+			"-p", "preset=ultrafast",
+			"-p", "tune=zerolatency",
+		},
+	}
+
+	var lastErr string
+	for idx, args := range profiles {
+		if ctx.Err() != nil {
+			return
+		}
+		emitted, errMsg := d.runSingleCapture(ctx, env, args)
+		if ctx.Err() != nil {
+			return
+		}
+		if emitted > 0 {
+			// Stream ran and later ended unexpectedly (e.g. monitor disconnected)
+			log.Printf("[jync-linux] wf-recorder stopped after %d frames: %s", emitted, errMsg)
+			if errMsg != "" {
+				d.setError(mode, "Display capture stopped: "+errMsg)
+			} else {
+				d.Stop()
+			}
+			return
+		}
+		lastErr = errMsg
+		log.Printf("[jync-linux] wf-recorder profile #%d emitted 0 frames (%s), trying fallback…", idx+1, errMsg)
+	}
+
+	if ctx.Err() == nil {
+		if lastErr == "" {
+			lastErr = "wf-recorder exited without producing video frames"
+		}
+		if mode == "extend" {
+			_, _ = d.hypr.Run("output", "remove", outputName)
+		}
+		d.mu.Lock()
+		d.targetOutput = ""
+		d.isVirtual = false
+		d.mu.Unlock()
+		d.setError(mode, lastErr)
+	}
+}
+
+func (d *DisplayStreamer) runSingleCapture(ctx context.Context, env []string, args []string) (int, string) {
+	wfPath, err := exec.LookPath("wf-recorder")
+	if err != nil {
+		return 0, "wf-recorder not found"
+	}
+	cmd := exec.CommandContext(ctx, wfPath, args...)
+	cmd.Env = env
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, err.Error()
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return 0, err.Error()
+	}
+
+	if err := cmd.Start(); err != nil {
+		return 0, err.Error()
+	}
+
+	d.mu.Lock()
+	d.streamCmd = cmd
+	d.mu.Unlock()
+
+	var stderrBuf bytes.Buffer
+	var stderrDone sync.WaitGroup
+	stderrDone.Add(1)
+	go func() {
+		defer stderrDone.Done()
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stderr.Read(buf)
+			if n > 0 {
+				if stderrBuf.Len() < 8192 {
+					stderrBuf.Write(buf[:n])
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	emitted := d.streamAnnexBLoop(ctx, stdout)
+	_ = cmd.Wait()
+	stderrDone.Wait()
+
+	errSummary := extractLastErrorLine(stderrBuf.String())
+	return emitted, errSummary
+}
+
+func extractLastErrorLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" && !strings.HasPrefix(line, "selected region") {
+			return line
+		}
+	}
+	return ""
 }
 
 func (d *DisplayStreamer) Stop() {
@@ -323,6 +633,10 @@ func (d *DisplayStreamer) StopInternal(broadcast bool) {
 	cancel := d.streamCancel
 	cmd := d.streamCmd
 	wasVirtual := d.isVirtual
+	vName := d.virtualOutputName
+	if vName == "" {
+		vName = defaultVirtualOutputName
+	}
 	d.streamCancel = nil
 	d.streamCmd = nil
 	d.targetOutput = ""
@@ -338,12 +652,14 @@ func (d *DisplayStreamer) StopInternal(broadcast bool) {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
 	}
 	if wasVirtual {
 		// Save current position before removing so arrangement is preserved next time
 		d.RefreshDisplays(false)
-		_, _ = d.hypr.Run("output", "remove", virtualOutputName)
+		_, _ = d.hypr.Run("output", "remove", vName)
+		d.mu.Lock()
+		d.virtualOutputName = ""
+		d.mu.Unlock()
 	}
 	d.RefreshDisplays(broadcast)
 }
@@ -378,123 +694,124 @@ func (d *DisplayStreamer) setError(mode, msg string) {
 	d.state.Mode = mode
 	d.state.ErrorMessage = msg
 	d.mu.Unlock()
+	d.RefreshDisplays(false)
 	d.BroadcastState()
 }
 
-// buildCaptureCommand selects the best installed Wayland low-latency H.264 capturer on Omarchy:
-// 1. wl-screenrec (GPU DMA-BUF zero-copy H.264)
-// 2. wf-recorder (standard Wayland screen recorder with VAAPI or ultrafast zerolatency x264)
-func buildCaptureCommand(ctx context.Context, output string, w, h, fps, bitrate int) (*exec.Cmd, io.ReadCloser, error) {
-	kbps := bitrate / 1000
-	if kbps < 2000 {
-		kbps = 2000
-	}
-
-	if wf, err := exec.LookPath("wf-recorder"); err == nil {
-		args := []string{
-			"-o", output,
-			"-m", "h264",
-			"-f", "/dev/stdout",
-			"-r", fmt.Sprintf("%d", fps),
-		}
-		if hasVAAPIRenderNode() {
-			args = append(args,
-				"-c", "h264_vaapi",
-				"-d", "/dev/dri/renderD128",
-				"-p", "profile=constrained_baseline",
-				"-p", fmt.Sprintf("b=%dk", kbps),
-				"-p", fmt.Sprintf("g=%d", fps*2),
-			)
-		} else {
-			args = append(args,
-				"-c", "libx264",
-				"-p", "preset=ultrafast",
-				"-p", "tune=zerolatency",
-				"-p", "profile=baseline",
-				"-p", fmt.Sprintf("b=%dk", kbps),
-				"-p", fmt.Sprintf("g=%d", fps*2),
-			)
-		}
-		cmd := exec.CommandContext(ctx, wf, args...)
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return nil, nil, err
-		}
-		return cmd, stdout, nil
-	}
-
-	return nil, nil, fmt.Errorf("wf-recorder not installed — run `sudo pacman -S wf-recorder` (or install-omarchy.sh)")
-}
-
-func hasVAAPIRenderNode() bool {
-	if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
-		return false
-	}
-	// Verify libva drivers exist on Arch/Omarchy
-	for _, p := range []string{"/usr/lib/dri/iHD_drv_video.so", "/usr/lib/dri/radeonsi_drv_video.so", "/usr/lib/dri/nvidia_drv_video.so"} {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
 // streamAnnexBLoop reads a raw Annex-B H.264 byte stream and emits CONFIG_H264, FRAME_IDR,
-// and FRAME_DELTA packets over ChanMacDisplayVideo (0x06) matching Android MediaCodec's wire format.
-func (d *DisplayStreamer) streamAnnexBLoop(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) {
-	defer func() {
-		_ = stdout.Close()
-		_ = cmd.Wait()
+// and FRAME_DELTA packets over ChanMacDisplayVideo (0x06).
+// Uses a 12ms idle flush timer so static frames (e.g. Frame #1 of a fresh Extend desktop)
+// flush immediately instead of waiting for the next Wayland damage event.
+func (d *DisplayStreamer) streamAnnexBLoop(ctx context.Context, stdout io.ReadCloser) int {
+	defer stdout.Close()
+
+	chunkCh := make(chan []byte, 32)
+	go func() {
+		defer close(chunkCh)
+		tmp := make([]byte, 64*1024)
+		for {
+			n, err := stdout.Read(tmp)
+			if n > 0 {
+				cp := make([]byte, n)
+				copy(cp, tmp[:n])
+				select {
+				case chunkCh <- cp:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
 	}()
 
-	reader := bufio.NewReaderSize(stdout, 256*1024)
 	var buf bytes.Buffer
-	chunk := make([]byte, 64*1024)
 	var sps, pps []byte
+	emittedFrames := 0
 
-	for ctx.Err() == nil {
-		n, err := reader.Read(chunk)
-		if n > 0 {
-			buf.Write(chunk[:n])
+	flushTimer := time.NewTimer(time.Hour)
+	if !flushTimer.Stop() {
+		select {
+		case <-flushTimer.C:
+		default:
+		}
+	}
+	defer flushTimer.Stop()
+	timerArmed := false
+
+	processNAL := func(nal []byte) {
+		nalType := AnnexBNALType(nal)
+		switch nalType {
+		case 7: // SPS
+			sps = append([]byte(nil), nal...)
+		case 8: // PPS
+			pps = append([]byte(nil), nal...)
+			if len(sps) > 0 {
+				cfg := make([]byte, 0, len(sps)+len(pps))
+				cfg = append(cfg, sps...)
+				cfg = append(cfg, pps...)
+				d.mu.Lock()
+				d.cachedConfig = cfg
+				d.mu.Unlock()
+				d.emitVideo(VideoConfigH264, 0, cfg)
+			}
+		case 5: // IDR keyframe
+			pts := uint64(time.Now().UnixMicro())
+			d.mu.Lock()
+			cfg := d.cachedConfig
+			d.cachedIDR = append([]byte(nil), nal...)
+			d.cachedIDRPts = pts
+			d.mu.Unlock()
+			if len(cfg) > 0 {
+				d.emitVideo(VideoConfigH264, pts, cfg)
+			}
+			d.emitVideo(VideoFrameIDR, pts, nal)
+			emittedFrames++
+		case 1: // Non-IDR delta slice
+			pts := uint64(time.Now().UnixMicro())
+			d.emitVideo(VideoFrameDelta, pts, nal)
+			emittedFrames++
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return emittedFrames
+		case chunk, ok := <-chunkCh:
+			if !ok {
+				// EOF: flush any final trailing NAL cleanly
+				for _, nal := range ExtractAllAnnexBNALs(buf.Bytes()) {
+					processNAL(nal)
+				}
+				return emittedFrames
+			}
+			buf.Write(chunk)
 			nals, rem := ExtractCompleteAnnexBNALs(buf.Bytes())
 			buf.Reset()
 			buf.Write(rem)
-
 			for _, nal := range nals {
-				nalType := AnnexBNALType(nal)
-				switch nalType {
-				case 7: // SPS
-					sps = append([]byte(nil), nal...)
-				case 8: // PPS
-					pps = append([]byte(nil), nal...)
-					if len(sps) > 0 {
-						cfg := make([]byte, 0, len(sps)+len(pps))
-						cfg = append(cfg, sps...)
-						cfg = append(cfg, pps...)
-						d.mu.Lock()
-						d.cachedConfig = cfg
-						d.mu.Unlock()
-						d.emitVideo(VideoConfigH264, 0, cfg)
-					}
-				case 5: // IDR keyframe
-					pts := uint64(time.Now().UnixMicro())
-					d.mu.Lock()
-					cfg := d.cachedConfig
-					d.cachedIDR = append([]byte(nil), nal...)
-					d.cachedIDRPts = pts
-					d.mu.Unlock()
-					if len(cfg) > 0 {
-						d.emitVideo(VideoConfigH264, pts, cfg)
-					}
-					d.emitVideo(VideoFrameIDR, pts, nal)
-				case 1: // Non-IDR delta slice
-					pts := uint64(time.Now().UnixMicro())
-					d.emitVideo(VideoFrameDelta, pts, nal)
-				}
+				processNAL(nal)
 			}
-		}
-		if err != nil {
-			return
+			if buf.Len() > 4 {
+				if timerArmed && !flushTimer.Stop() {
+					select {
+					case <-flushTimer.C:
+					default:
+					}
+				}
+				flushTimer.Reset(12 * time.Millisecond)
+				timerArmed = true
+			}
+		case <-flushTimer.C:
+			timerArmed = false
+			if buf.Len() > 4 {
+				for _, nal := range ExtractAllAnnexBNALs(buf.Bytes()) {
+					processNAL(nal)
+				}
+				buf.Reset()
+			}
 		}
 	}
 }
@@ -526,7 +843,7 @@ func (d *DisplayStreamer) preferredVirtualPosString() string {
 		maxRight := 0
 		alignedY := 0
 		for _, m := range mons {
-			if m.Name == virtualOutputName {
+			if m.Name == defaultVirtualOutputName || strings.HasPrefix(m.Name, "HEADLESS-") {
 				continue
 			}
 			if m.X+m.Width >= maxRight {
@@ -549,18 +866,7 @@ func (d *DisplayStreamer) saveVirtualPos(x, y int) {
 // ExtractCompleteAnnexBNALs splits all complete NAL units (starting with 0x00 0x00 0x00 0x01
 // or 0x00 0x00 0x01) from `data`, returning complete NALs and the trailing incomplete remainder.
 func ExtractCompleteAnnexBNALs(data []byte) ([][]byte, []byte) {
-	var starts []int
-	for i := 0; i+3 < len(data); i++ {
-		if data[i] == 0 && data[i+1] == 0 {
-			if data[i+2] == 1 {
-				starts = append(starts, i)
-				i += 2
-			} else if i+3 < len(data) && data[i+2] == 0 && data[i+3] == 1 {
-				starts = append(starts, i)
-				i += 3
-			}
-		}
-	}
+	starts := findAnnexBStartCodes(data)
 	if len(starts) < 2 {
 		return nil, data
 	}
@@ -573,6 +879,42 @@ func ExtractCompleteAnnexBNALs(data []byte) ([][]byte, []byte) {
 	}
 	rem := append([]byte(nil), data[starts[len(starts)-1]:]...)
 	return nals, rem
+}
+
+// ExtractAllAnnexBNALs flushes all NAL units including the final trailing NAL (used on idle flush / EOF).
+func ExtractAllAnnexBNALs(data []byte) [][]byte {
+	starts := findAnnexBStartCodes(data)
+	if len(starts) == 0 {
+		return nil
+	}
+	nals := make([][]byte, 0, len(starts))
+	for i := 0; i < len(starts); i++ {
+		s := starts[i]
+		e := len(data)
+		if i+1 < len(starts) {
+			e = starts[i+1]
+		}
+		if e > s {
+			nals = append(nals, normalizeStartCode4(data[s:e]))
+		}
+	}
+	return nals
+}
+
+func findAnnexBStartCodes(data []byte) []int {
+	var starts []int
+	for i := 0; i+3 < len(data); i++ {
+		if data[i] == 0 && data[i+1] == 0 {
+			if data[i+2] == 1 {
+				starts = append(starts, i)
+				i += 2
+			} else if i+3 < len(data) && data[i+2] == 0 && data[i+3] == 1 {
+				starts = append(starts, i)
+				i += 3
+			}
+		}
+	}
+	return starts
 }
 
 func normalizeStartCode4(nal []byte) []byte {

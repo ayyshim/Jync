@@ -5,9 +5,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-echo "==> Installing Omarchy runtime dependencies (android-tools, wf-recorder, ffmpeg, libnotify, wl-clipboard, wtype)..."
+echo "==> Installing Omarchy runtime dependencies (android-tools, wf-recorder, grim, ffmpeg, libnotify, wl-clipboard, wtype)..."
 if command -v pacman >/dev/null 2>&1; then
-    sudo pacman -S --needed --noconfirm android-tools wf-recorder ffmpeg libnotify wl-clipboard wtype || true
+    sudo pacman -S --needed --noconfirm android-tools wf-recorder grim ffmpeg libnotify wl-clipboard wtype || true
 fi
 
 BIN_SRC=""

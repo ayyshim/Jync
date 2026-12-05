@@ -195,9 +195,13 @@ func (h *Host) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/linux/status", h.handleLinuxStatus)
 	mux.HandleFunc("/api/linux/display/start", h.handleDisplayStart)
 	mux.HandleFunc("/api/linux/display/stop", h.handleDisplayStop)
+	mux.HandleFunc("/api/linux/display/arrange", h.handleDisplayArrange)
+	mux.HandleFunc("/api/linux/display/preview.jpg", h.handleDisplayPreview)
 	mux.HandleFunc("/api/linux/deck/apps", h.handleDeckApps)
 	mux.HandleFunc("/api/linux/deck/pin", h.handleDeckPin)
+	mux.HandleFunc("/api/linux/deck/sync", h.handleDeckSync)
 	mux.HandleFunc("/api/linux/trackpad", h.handleTrackpadToggle)
+	mux.HandleFunc("/api/linux/trackpad/reinit", h.handleTrackpadReinit)
 	mux.HandleFunc("/api/linux/notifications", h.handleNotifications)
 	mux.HandleFunc("/api/linux/notifications/dismiss", h.handleNotifDismiss)
 	mux.HandleFunc("/api/linux/notifications/reply", h.handleNotifReply)
@@ -247,17 +251,23 @@ func (h *Host) handleScreenWS(w http.ResponseWriter, r *http.Request) {
 
 func (h *Host) handleLinuxStatus(w http.ResponseWriter, _ *http.Request) {
 	uinputOK, uinputMsg := h.Input.Status()
+	_, hyprSig, wlDisp := h.Hypr.ResolveEnv()
+	tpSettings := h.Input.Settings()
 	writeJSON(w, map[string]any{
-		"os":                  "omarchy-linux",
-		"hyprlandAvailable":   h.Hypr.Available(),
-		"uinputAvailable":     uinputOK,
-		"uinputMessage":       uinputMsg,
-		"trackpadEnabled":     h.Input.IsEnabled(),
+		"os":                   "omarchy-linux",
+		"hyprlandAvailable":    h.Hypr.Available(),
+		"hyprSignature":        hyprSig,
+		"waylandDisplay":       wlDisp,
+		"uinputAvailable":      uinputOK,
+		"uinputMessage":        uinputMsg,
+		"trackpadEnabled":      tpSettings.Enabled,
+		"trackpad":             tpSettings,
 		"notificationsEnabled": h.Notifications.IsEnabled(),
-		"display":             h.Display.State(),
-		"camera":              h.Camera.State(),
-		"deckCount":           len(h.Deck.State().Apps),
-		"notificationCount":   len(h.Notifications.Active()),
+		"display":              h.Display.State(),
+		"displayLayout":        h.Display.Layout(),
+		"camera":               h.Camera.State(),
+		"deckCount":            len(h.Deck.State().Apps),
+		"notificationCount":    len(h.Notifications.Active()),
 	})
 }
 
@@ -279,6 +289,42 @@ func (h *Host) handleDisplayStop(w http.ResponseWriter, r *http.Request) {
 	}
 	go h.Display.Stop()
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (h *Host) handleDisplayArrange(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Monitors []MonitorLayoutUpdate `json:"monitors"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if err := h.Display.ArrangeMonitors(body.Monitors); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "displayLayout": h.Display.Layout()})
+}
+
+func (h *Host) handleDisplayPreview(w http.ResponseWriter, _ *http.Request) {
+	jpg, err := h.Display.CapturePreviewJPEG()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(jpg)
+}
+
+func (h *Host) handleDeckSync(w http.ResponseWriter, _ *http.Request) {
+	h.Deck.SyncNow()
+	writeJSON(w, map[string]any{"ok": true, "live": h.Deck.State().Apps})
 }
 
 func (h *Host) handleDeckApps(w http.ResponseWriter, _ *http.Request) {
@@ -311,14 +357,25 @@ func (h *Host) handleTrackpadToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Enabled bool `json:"enabled"`
+		Enabled          *bool    `json:"enabled"`
+		NaturalScrolling *bool    `json:"naturalScrolling"`
+		Speed            *float64 `json:"speed"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	h.Input.SetEnabled(body.Enabled)
-	writeJSON(w, map[string]any{"ok": true, "enabled": h.Input.IsEnabled()})
+	st := h.Input.UpdateSettings(body.Enabled, body.NaturalScrolling, body.Speed)
+	writeJSON(w, map[string]any{"ok": true, "enabled": st.Enabled, "trackpad": st})
+}
+
+func (h *Host) handleTrackpadReinit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	ok, msg := h.Input.Reinit()
+	writeJSON(w, map[string]any{"ok": ok, "uinputAvailable": ok, "uinputMessage": msg})
 }
 
 func (h *Host) handleNotifications(w http.ResponseWriter, r *http.Request) {
@@ -423,10 +480,10 @@ func (h *Host) handleAndroidInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Opcode {
-	case 0x01: // androidTouch
+	case 0x01: // androidTouch (5 bytes: action, normX uint16 BE, normY uint16 BE)
 		nx := uint16(max(0, min(65535, int(body.NormX*65535))))
 		ny := uint16(max(0, min(65535, int(body.NormY*65535))))
-		payload := []byte{body.Action, 0, byte(nx >> 8), byte(nx), byte(ny >> 8), byte(ny)}
+		payload := []byte{body.Action, byte(nx >> 8), byte(nx), byte(ny >> 8), byte(ny)}
 		h.send(protocol.WireFrame{Channel: protocol.ChanInput, Type: 0x01, Payload: payload})
 	case 0x04: // androidText
 		h.send(protocol.WireFrame{Channel: protocol.ChanInput, Type: 0x04, Payload: []byte(body.Text)})
