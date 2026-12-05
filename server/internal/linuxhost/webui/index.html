@@ -3,325 +3,1587 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Jync · Omarchy Control Center</title>
+<title>Jync · Control Center</title>
 <style>
   :root {
-    --bg: #080a12;
-    --panel: rgba(255,255,255,0.06);
-    --border: rgba(255,255,255,0.12);
-    --text: #f3f6ff;
-    --muted: rgba(243,246,255,0.58);
+    --bg: #080912;
+    --sidebar: rgba(11, 12, 24, 0.72);
+    --card: rgba(255, 255, 255, 0.055);
+    --card-hover: rgba(255, 255, 255, 0.09);
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --text: #f5f7ff;
+    --muted: rgba(235, 240, 255, 0.58);
+    --dim: rgba(235, 240, 255, 0.36);
     --cyan: #38bdf8;
-    --emerald: #10b981;
+    --cyan-bright: #46c8ff;
+    --emerald: #22c55e;
+    --teal: #14b8a6;
     --plum: #e879f9;
     --indigo: #6366f1;
-    --danger: #f43f5e;
+    --amber: #facc15;
+    --rose: #f43f5e;
+    --glow-a: rgba(16, 185, 129, 0.24);
+    --glow-b: rgba(56, 189, 248, 0.22);
+    --glow-c: rgba(99, 102, 241, 0.12);
   }
+
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-    background: radial-gradient(circle at 75% 20%, rgba(56,189,248,.16), transparent 45%),
-                radial-gradient(circle at 20% 85%, rgba(232,121,249,.14), transparent 45%),
-                var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
     color: var(--text);
-    height: 100vh;
     display: flex;
-    overflow: hidden;
+    position: relative;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
   }
+
+  /* Dynamic CleanMyMac-inspired luminous ambient backdrop */
+  .ambient-backdrop {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(ellipse 68% 68% at 62% 38%, var(--glow-a), transparent 64%),
+      radial-gradient(ellipse 56% 56% at 86% 18%, var(--glow-b), transparent 62%),
+      radial-gradient(ellipse 54% 54% at 32% 84%, var(--glow-c), transparent 64%),
+      #090a14;
+    transition: background 0.55s ease;
+  }
+
+  /* Custom scrollbars */
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.24); }
+
+  /* Sidebar Rail */
   aside {
-    width: 230px;
-    background: rgba(0,0,0,0.34);
-    border-right: 1px solid var(--border);
+    position: relative;
+    z-index: 5;
+    width: 228px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     flex-direction: column;
     padding: 20px 12px 14px;
-    gap: 16px;
+    gap: 14px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
-  .brand svg { width: 34px; height: 34px; flex-shrink: 0; }
-  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
-  .brand small { font-size: 11px; color: var(--muted); display: block; }
-  nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 6px 6px;
+  }
+  .brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    flex-shrink: 0;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  }
+  .brand-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .brand h1 {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+  }
+  .ver-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--cyan);
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    padding: 1.5px 6px;
+    border-radius: 999px;
+  }
+  .brand small {
+    font-size: 11px;
+    color: var(--muted);
+    display: block;
+    margin-top: 2px;
+  }
+
+  nav {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1;
+    overflow-y: auto;
+  }
+
   .nav-btn {
     width: 100%;
     text-align: left;
     background: transparent;
-    border: 0;
-    color: rgba(255,255,255,0.78);
-    padding: 9px 12px;
+    border: 1px solid transparent;
+    color: rgba(245, 247, 255, 0.80);
+    padding: 7px 10px;
     border-radius: 12px;
     font-size: 13px;
     font-weight: 500;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 10px;
     cursor: pointer;
-    transition: background .15s, color .15s;
+    transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
   }
-  .nav-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
-  .nav-btn.active { background: rgba(255,255,255,0.15); color: #fff; font-weight: 600; }
-  .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,0.14); }
-  .footer {
-    border-top: 1px solid var(--border);
-    padding: 10px 8px 0;
+  .nav-btn:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: #fff;
+  }
+  .nav-btn.active {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.08);
+    color: #fff;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+  .nav-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .nav-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.30);
+  }
+  .nav-icon svg { width: 14px; height: 14px; color: #fff; }
+  .ic-devices { background: linear-gradient(135deg, #e879f9, #6366f1); }
+  .ic-apps    { background: linear-gradient(135deg, #38bdf8, #2563eb); }
+  .ic-monitor { background: linear-gradient(135deg, #60a5fa, #8b5cf6); }
+  .ic-deck    { background: linear-gradient(135deg, #fbbf24, #9333ea); }
+  .ic-camera  { background: linear-gradient(135deg, #fb7185, #db2777); }
+  .ic-pad     { background: linear-gradient(135deg, #2dd4bf, #10b981); }
+  .ic-notifs  { background: linear-gradient(135deg, #818cf8, #7c3aed); }
+
+  .count-badge {
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 20px;
+    text-align: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.88);
+  }
+  .count-badge.empty { display: none; }
+
+  /* Sidebar Footer */
+  .sidebar-footer {
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 12px 4px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .conn-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
     font-size: 12px;
   }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--plum); }
-  .dot.ok { background: var(--emerald); }
-  main { flex: 1; overflow-y: auto; padding: 28px 32px; }
-  .stage { display: none; max-width: 860px; }
-  .stage.active { display: block; }
-  h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 6px; }
-  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .conn-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--plum);
+    box-shadow: 0 0 8px rgba(232, 121, 249, 0.65);
+    flex-shrink: 0;
+  }
+  .dot.ok {
+    background: var(--emerald);
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+  }
+  .conn-name {
+    font-weight: 600;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .conn-rtt {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--emerald);
+    flex-shrink: 0;
+  }
+  .conn-sub {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sidebar-update-btn {
+    width: 100%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.09);
+    color: #fff;
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.16s ease;
+  }
+  .sidebar-update-btn:hover { background: rgba(255, 255, 255, 0.16); }
+  .sidebar-update-btn.available {
+    background: linear-gradient(90deg, #38bdf8, #22d3ee);
+    border-color: transparent;
+    color: #05131f;
+    box-shadow: 0 4px 16px rgba(56, 189, 248, 0.32);
+  }
+  .sidebar-update-btn.available:hover { filter: brightness(1.06); }
+
+  /* Main Content Area */
+  main {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    min-width: 0;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 28px 34px 26px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .stage {
+    display: none;
+    flex-direction: column;
+    flex: 1;
+    max-width: 980px;
+    width: 100%;
+    margin: 0 auto;
+    animation: fadeIn 0.2s ease;
+  }
+  .stage.active { display: flex; }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Stage Headers */
+  .stage-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .eyebrow-cyan   { color: #38bdf8; }
+  .eyebrow-amber  { color: #fbbf24; }
+  .eyebrow-rose   { color: #fb7185; }
+  .eyebrow-teal   { color: #2dd4bf; }
+  .eyebrow-indigo { color: #818cf8; }
+
+  h2 {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 13px;
+    margin-top: 6px;
+    line-height: 1.45;
+  }
+
+  /* Frosted Cards */
   .card {
-    background: var(--panel);
+    background: var(--card);
     border: 1px solid var(--border);
     border-radius: 18px;
-    padding: 18px;
+    padding: 18px 20px;
     margin-bottom: 14px;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
   }
+
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .between { justify-content: space-between; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* Buttons & Pills */
   .btn {
-    border: 1px solid var(--border);
-    background: rgba(255,255,255,0.10);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.09);
     color: #fff;
     padding: 8px 15px;
     border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+  .btn-cyan {
+    background: linear-gradient(135deg, #38bdf8, #22d3ee);
+    border-color: transparent;
+    color: #05131f;
+    box-shadow: 0 4px 16px rgba(56, 189, 248, 0.30);
+  }
+  .btn-cyan:hover:not(:disabled) { filter: brightness(1.07); background: linear-gradient(135deg, #38bdf8, #22d3ee); }
+
+  .btn-danger {
+    background: linear-gradient(135deg, #ef4444, #e11d48);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 4px 14px rgba(239, 68, 68, 0.28);
+  }
+  .btn-danger:hover:not(:disabled) { filter: brightness(1.08); background: linear-gradient(135deg, #ef4444, #e11d48); }
+
+  .btn-rose {
+    background: linear-gradient(135deg, #fb2c58, #e11d48);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 4px 16px rgba(244, 63, 94, 0.32);
+  }
+  .btn-rose:hover:not(:disabled) { filter: brightness(1.08); background: linear-gradient(135deg, #fb2c58, #e11d48); }
+
+  .btn-yellow {
+    background: #facc15;
+    border-color: transparent;
+    color: #161306;
+    font-weight: 700;
+  }
+  .btn-yellow:hover:not(:disabled) { background: #fde047; }
+
+  .btn-icon {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 13px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .status-pill.ok {
+    color: #4ade80;
+    background: rgba(34, 197, 94, 0.16);
+    border-color: rgba(34, 197, 94, 0.32);
+  }
+  .status-pill.warn {
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.14);
+    border-color: rgba(251, 191, 36, 0.32);
+    cursor: pointer;
+  }
+
+  /* Search & Text Inputs */
+  .search-input, .text-input {
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    color: #fff;
+    border-radius: 999px;
+    padding: 9px 16px;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s, background 0.15s;
+    user-select: text;
+  }
+  .search-input::placeholder, .text-input::placeholder { color: var(--dim); }
+  .search-input:focus, .text-input:focus {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(255, 255, 255, 0.10);
+  }
+
+  /* ================= DEVICES HERO STAGE ================= */
+  .devices-hero {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 12px 16px 24px;
+    gap: 12px;
+  }
+  .hero-butterfly {
+    width: 110px;
+    height: 110px;
+    filter: drop-shadow(0 12px 32px rgba(56, 189, 248, 0.25));
+    animation: floatSlow 4.5s ease-in-out infinite;
+  }
+  @keyframes floatSlow {
+    0%, 100% { transform: translateY(0px); }
+    50%      { transform: translateY(-5px); }
+  }
+  .hero-status-line {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
+  .hero-status-line h3 {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .rtt-chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    color: #4ade80;
+    background: rgba(34, 197, 94, 0.18);
+    border: 1px solid rgba(34, 197, 94, 0.30);
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .hero-desc {
+    max-width: 520px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .hero-orb-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    margin-top: 16px;
+  }
+  .orb-btn {
+    width: 96px;
+    height: 96px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: radial-gradient(circle at 35% 25%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.05));
+    backdrop-filter: blur(18px);
+    color: #fff;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    transition: all 0.18s ease;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.30);
+  }
+  .orb-btn:hover {
+    transform: scale(1.04);
+    border-color: rgba(255, 255, 255, 0.42);
+    background: radial-gradient(circle at 35% 25%, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0.09));
+  }
+  .orb-btn .orb-check { font-size: 20px; color: #4ade80; line-height: 1; }
+  .orb-btn .orb-main  { font-size: 13px; font-weight: 700; }
+  .orb-btn .orb-sub   { font-size: 10.5px; color: var(--muted); }
+
+  .sys-banner {
+    margin-top: 12px;
+    max-width: 640px;
+    background: rgba(251, 191, 36, 0.10);
+    border: 1px solid rgba(251, 191, 36, 0.28);
+    color: #fde68a;
+    border-radius: 14px;
+    padding: 10px 14px;
+    font-size: 12px;
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+  }
+  .sys-banner.visible { display: flex; }
+
+  .stage-footer-bar {
+    margin-top: auto;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-top: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--muted);
+    flex-wrap: wrap;
+  }
+
+  /* ================= APPS & MIRROR STAGE ================= */
+  .apps-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .android-app-card {
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 18px;
+    padding: 18px 12px 14px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    text-align: center;
+    transition: all 0.16s ease;
+  }
+  .android-app-card:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(56, 189, 248, 0.35);
+    transform: translateY(-2px);
+  }
+  .android-app-card img, .app-monogram {
+    width: 50px;
+    height: 50px;
+    border-radius: 14px;
+    object-fit: cover;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  }
+  .app-monogram {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    font-weight: 800;
+    color: #fff;
+    background: linear-gradient(135deg, #38bdf8, #6366f1);
+  }
+  .android-app-card span {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.92);
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Phone Mirror Modal/Drawer */
+  .mirror-panel {
+    display: none;
+    background: rgba(10, 12, 22, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 22px;
+    padding: 16px;
+    margin-top: 14px;
+    align-items: center;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mirror-panel.open { display: flex; }
+  #mirrorCanvas {
+    width: 100%;
+    max-width: 320px;
+    aspect-ratio: 9 / 19.5;
+    background: #040509;
+    border-radius: 24px;
+    border: 2px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  /* ================= MONITOR STAGE (LIVE ARRANGEMENT CANVAS) ================= */
+  .mon-status-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .mon-status-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 14.5px;
+    font-weight: 700;
+  }
+  .mon-res-badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--cyan);
+  }
+  .mon-pills {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .mon-mode-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.88);
+    padding: 9px 16px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.16s ease;
+    max-width: 240px;
+  }
+  .mon-mode-btn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mon-mode-btn:hover { background: rgba(255, 255, 255, 0.15); }
+  .mon-mode-btn.active {
+    background: linear-gradient(135deg, #38bdf8, #22d3ee);
+    border-color: transparent;
+    color: #041320;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.34);
+  }
+
+  .arrange-card {
+    flex: 1;
+    min-height: 290px;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 0;
+  }
+  .arrange-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .arrange-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #60a5fa;
+  }
+  .arrange-hint { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .arrange-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #e0f2fe;
+  }
+  .arrange-canvas {
+    position: relative;
+    flex: 1;
+    min-height: 230px;
+    border-radius: 14px;
+    background-color: rgba(7, 9, 17, 0.84);
+    background-image: radial-gradient(rgba(255, 255, 255, 0.10) 1px, transparent 1px);
+    background-size: 20px 20px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .mon-tile {
+    position: absolute;
+    border-radius: 10px;
+    background: linear-gradient(180deg, #161822, #0d0f17);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    overflow: hidden;
+    transition: box-shadow 0.18s ease, border-color 0.18s ease;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  .mon-tile:active { cursor: grabbing; }
+  .mon-tile:hover { border-color: rgba(255, 255, 255, 0.45); }
+  .mon-tile.streaming {
+    border: 2px solid #38bdf8;
+    box-shadow: 0 0 24px rgba(56, 189, 248, 0.48), 0 8px 24px rgba(0, 0, 0, 0.55);
+  }
+  .mon-tile.dragging {
+    z-index: 20;
+    border-color: #facc15;
+    box-shadow: 0 12px 32px rgba(250, 204, 21, 0.35);
+    transition: none;
+  }
+  .mon-tile-preview {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0.92;
+    pointer-events: none;
+  }
+  .mon-tile-pill {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(8, 10, 18, 0.78);
+    backdrop-filter: blur(8px);
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .mon-tile-label {
+    position: relative;
+    z-index: 2;
+    font-size: 14px;
+    font-weight: 800;
+    color: #fff;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.8);
+  }
+  .mon-tile-res {
+    position: relative;
+    z-index: 2;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    color: rgba(255,255,255,0.62);
+    margin-top: 2px;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.8);
+  }
+  .mon-err {
+    color: #fda4af;
+    font-size: 12.5px;
+    margin-top: 10px;
+    line-height: 1.4;
+  }
+
+  /* ================= DECK STAGE ================= */
+  .deck-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+  .deck-legend {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .deck-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .deck-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    transition: background 0.14s;
+  }
+  .deck-row:hover { background: rgba(255, 255, 255, 0.035); }
+  .deck-row-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .deck-app-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 800;
+    background: linear-gradient(135deg, rgba(255,255,255,0.14), rgba(255,255,255,0.06));
+    border: 1px solid rgba(255,255,255,0.12);
+    overflow: hidden;
+  }
+  .deck-app-icon img { width: 100%; height: 100%; object-fit: cover; }
+  .deck-meta { min-width: 0; }
+  .deck-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .deck-title-line strong { font-size: 13.5px; font-weight: 700; }
+  .deck-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .chip {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .chip-cyan  { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+  .chip-green { background: rgba(34, 197, 94, 0.22); color: #86efac; }
+  .chip-dim   { background: rgba(255, 255, 255, 0.11); color: rgba(255, 255, 255, 0.78); }
+
+  /* ================= CONTINUITY CAM STAGE ================= */
+  .cam-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 330px;
+    background: #0a0c14;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 28px 20px 80px;
+    text-align: center;
+    overflow: hidden;
+  }
+  .cam-icon-big {
+    width: 56px;
+    height: 56px;
+    color: #fb2c58;
+    margin-bottom: 12px;
+    filter: drop-shadow(0 6px 20px rgba(251, 44, 88, 0.42));
+  }
+  .cam-dock {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(18, 21, 34, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(18px);
+    padding: 7px 10px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  /* ================= TRACKPAD STAGE ================= */
+  .tp-controls-bar {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+    padding: 6px 2px;
+  }
+  .chk-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .chk-label input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    accent-color: #d946ef;
+    cursor: pointer;
+  }
+  .speed-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .speed-control input[type="range"] {
+    width: 140px;
+    accent-color: var(--cyan);
+    cursor: pointer;
+  }
+  .gesture-table {
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .gesture-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 15px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .gesture-row strong { display: block; font-size: 14px; font-weight: 700; margin-bottom: 3px; }
+  .gesture-row p { font-size: 12.5px; color: var(--muted); }
+  .gesture-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 800;
+    color: #2dd4bf;
+    flex-shrink: 0;
+  }
+
+  /* ================= NOTIFICATIONS STAGE ================= */
+  .toggle-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .switch-track {
+    width: 44px;
+    height: 24px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    position: relative;
+    transition: background 0.2s;
+  }
+  .switch-track.on { background: linear-gradient(90deg, #d946ef, #a855f7); }
+  .switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.2s;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+  }
+  .switch-track.on .switch-thumb { transform: translateX(20px); }
+
+  .empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 10px;
+    color: var(--muted);
+    min-height: 300px;
+  }
+  .empty-state svg { width: 42px; height: 42px; opacity: 0.45; }
+  .empty-state strong { font-size: 15px; color: #fff; }
+
+  /* ================= MODALS & POPOVERS ================= */
+  .popover-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgba(4, 6, 12, 0.45);
+    backdrop-filter: blur(4px);
+    display: none;
+  }
+  .popover-backdrop.open { display: block; }
+
+  .updater-popover {
+    position: fixed;
+    left: 240px;
+    bottom: 18px;
+    z-index: 50;
+    width: 340px;
+    background: rgba(24, 24, 48, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 16px;
+    padding: 16px;
+    backdrop-filter: blur(26px);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .updater-popover.open { display: flex; animation: fadeIn 0.16s ease; }
+  .upd-primary-btn {
+    width: 100%;
+    border: 0;
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+    cursor: pointer;
+    background: linear-gradient(90deg, #9333ea, #a21caf);
+    box-shadow: 0 6px 18px rgba(147, 51, 234, 0.35);
+    transition: filter 0.15s;
+  }
+  .upd-primary-btn:hover:not(:disabled) { filter: brightness(1.1); }
+  .upd-primary-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .upd-sec-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .upd-sec-btn {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.10);
+    color: #fff;
+    border-radius: 9px;
+    padding: 8px 10px;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
   }
-  .btn:hover { background: rgba(255,255,255,0.18); }
-  .btn.primary { background: #fff; color: #090b12; border-color: #fff; }
-  .btn.primary:hover { opacity: 0.9; }
-  .btn.danger { background: rgba(244,63,94,0.2); border-color: rgba(244,63,94,0.5); color: #fda4af; }
-  input[type=text] {
-    background: rgba(255,255,255,0.08);
-    border: 1px solid var(--border);
-    color: #fff;
-    border-radius: 999px;
-    padding: 8px 14px;
-    font-size: 12px;
-    outline: none;
+  .upd-sec-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
+
+  .pair-modal {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 55;
+    width: min(500px, calc(100vw - 32px));
+    background: rgba(18, 20, 36, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 20px;
+    padding: 22px;
+    backdrop-filter: blur(28px);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
+    display: none;
+    flex-direction: column;
+    gap: 14px;
   }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
-  .app-tile {
-    background: rgba(255,255,255,0.05);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 10px 12px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 12px;
+  .pair-modal.open { display: flex; animation: fadeIn 0.16s ease; }
+
+  @media (max-width: 760px) {
+    aside { width: 186px; }
+    main { padding: 20px; }
+    .updater-popover { left: 16px; right: 16px; width: auto; }
   }
-  .app-tile.pinned { border-color: var(--cyan); background: rgba(56,189,248,0.14); }
-  .app-tile img { width: 28px; height: 28px; border-radius: 7px; }
-  #mirrorCanvas {
-    width: 100%;
-    max-width: 360px;
-    aspect-ratio: 9 / 20;
-    background: #000;
-    border-radius: 18px;
-    border: 1px solid var(--border);
-    display: block;
-    margin-top: 12px;
-    cursor: pointer;
-  }
-  .warn { color: #fbbf24; font-size: 12px; margin-top: 8px; }
-  .err { color: #fda4af; font-size: 12px; margin-top: 8px; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 </style>
 </head>
 <body>
+<div class="ambient-backdrop" id="ambientBackdrop"></div>
+
 <aside>
   <div class="brand">
-    <svg viewBox="0 0 512 512" fill="none">
+    <svg class="brand-icon" viewBox="0 0 512 512" fill="none">
       <defs>
         <linearGradient id="wl" x1="112" y1="128" x2="246" y2="384" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E879F9"/><stop offset="100%" stop-color="#6366F1"/></linearGradient>
         <linearGradient id="wr" x1="400" y1="128" x2="266" y2="384" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#10B981"/></linearGradient>
       </defs>
-      <rect x="24" y="24" width="464" height="464" rx="112" fill="#0B0E17" stroke="rgba(255,255,255,.18)" stroke-width="8"/>
+      <rect x="16" y="16" width="480" height="480" rx="116" fill="#0B0E17" stroke="rgba(255,255,255,.16)" stroke-width="10"/>
       <path d="M244 244 C216 168 158 124 114 136 C86 144 88 198 118 238 C142 270 192 274 244 260 Z" fill="url(#wl)"/>
-      <path d="M244 274 C198 278 144 294 138 338 C134 368 164 382 192 366 C218 352 236 316 244 282 Z" fill="url(#wl)" fill-opacity=".75"/>
+      <path d="M244 274 C198 278 144 294 138 338 C134 368 164 382 192 366 C218 352 236 316 244 282 Z" fill="url(#wl)" fill-opacity=".78"/>
       <path d="M268 244 C296 168 354 124 398 136 C426 144 424 198 394 238 C370 270 320 274 268 260 Z" fill="url(#wr)"/>
-      <path d="M268 274 C314 278 368 294 374 338 C378 368 348 382 320 366 C294 352 276 316 268 282 Z" fill="url(#wr)" fill-opacity=".75"/>
+      <path d="M268 274 C314 278 368 294 374 338 C378 368 348 382 320 366 C294 352 276 316 268 282 Z" fill="url(#wr)" fill-opacity=".78"/>
     </svg>
-    <div><h1>Jync <span class="badge mono" id="appVerBadge" style="color:var(--cyan);font-size:10px;vertical-align:middle">v0.1.0</span></h1><small>Omarchy Continuity</small></div>
+    <div>
+      <div class="brand-title">
+        <h1>Jync</h1>
+        <span class="ver-pill" id="appVerBadge">v0.1.0</span>
+      </div>
+      <small>Continuity</small>
+    </div>
   </div>
 
   <nav>
-    <button class="nav-btn active" data-tab="devices"><span>Devices</span></button>
-    <button class="nav-btn" data-tab="monitor"><span>External Monitor</span></button>
-    <button class="nav-btn" data-tab="deck"><span>Hyprland Deck</span><span class="badge" id="deckBadge">0</span></button>
-    <button class="nav-btn" data-tab="apps"><span>Apps &amp; Mirror</span></button>
-    <button class="nav-btn" data-tab="camera"><span>Continuity Cam</span></button>
-    <button class="nav-btn" data-tab="trackpad"><span>Trackpad</span></button>
-    <button class="nav-btn" data-tab="notifications"><span>Notifications</span><span class="badge" id="notifBadge">0</span></button>
+    <button class="nav-btn active" data-tab="devices">
+      <span class="nav-icon ic-devices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></span>
+      <span class="nav-label">Devices</span>
+    </button>
+    <button class="nav-btn" data-tab="apps">
+      <span class="nav-icon ic-apps"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg></span>
+      <span class="nav-label">Apps &amp; Mirror</span>
+    </button>
+    <button class="nav-btn" data-tab="monitor">
+      <span class="nav-icon ic-monitor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span>
+      <span class="nav-label">Monitor</span>
+    </button>
+    <button class="nav-btn" data-tab="deck">
+      <span class="nav-icon ic-deck"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="4" width="5" height="7" rx="1.4"/><rect x="9.5" y="4" width="5" height="7" rx="1.4"/><rect x="16" y="4" width="5" height="7" rx="1.4"/><rect x="3" y="13" width="5" height="7" rx="1.4"/><rect x="9.5" y="13" width="5" height="7" rx="1.4"/><rect x="16" y="13" width="5" height="7" rx="1.4"/></svg></span>
+      <span class="nav-label">Deck</span>
+      <span class="count-badge empty" id="deckBadge">0</span>
+    </button>
+    <button class="nav-btn" data-tab="camera">
+      <span class="nav-icon ic-camera"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="6" width="14" height="12" rx="2.5"/><path d="M16 10l5-3v10l-5-3z"/></svg></span>
+      <span class="nav-label">Continuity Cam</span>
+    </button>
+    <button class="nav-btn" data-tab="trackpad">
+      <span class="nav-icon ic-pad"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 12v4M9 14l3-3 3 3"/></svg></span>
+      <span class="nav-label">Trackpad</span>
+    </button>
+    <button class="nav-btn" data-tab="notifications">
+      <span class="nav-icon ic-notifs"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 22a2.2 2.2 0 0 0 2.1-1.6h-4.2A2.2 2.2 0 0 0 12 22zm6.5-5.5-1.3-1.4V10a5.2 5.2 0 0 0-4-5.05V4a1.2 1.2 0 1 0-2.4 0v.95A5.2 5.2 0 0 0 6.8 10v5.1l-1.3 1.4a.8.8 0 0 0 .6 1.35h11.8a.8.8 0 0 0 .6-1.35z"/></svg></span>
+      <span class="nav-label">Notifications</span>
+      <span class="count-badge empty" id="notifBadge">0</span>
+    </button>
   </nav>
 
-  <div class="footer">
-    <div><span class="dot" id="connDot"></span><strong id="connTitle">Not Connected</strong></div>
-    <div style="color:var(--muted);margin-top:4px" class="mono" id="connSub">jyncd :27186</div>
-    <button class="btn" id="sidebarUpdBtn" style="width:100%;margin-top:10px" onclick="document.querySelector('[data-tab=devices]').click();checkUpdates()">Check Updates</button>
+  <div class="sidebar-footer">
+    <div>
+      <div class="conn-row">
+        <div class="conn-left">
+          <span class="dot" id="connDot"></span>
+          <span class="conn-name" id="connTitle">Not Connected</span>
+        </div>
+        <span class="conn-rtt" id="connRtt"></span>
+      </div>
+      <div class="conn-sub" id="connSub" style="margin-top:3px">Direct LAN · jyncd</div>
+    </div>
+    <button class="sidebar-update-btn" id="sidebarUpdBtn" onclick="toggleUpdaterPopover()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8.5 12.5 12 16l3.5-3.5"/></svg>
+      <span id="sidebarUpdLabel">Check Updates</span>
+    </button>
   </div>
 </aside>
 
 <main>
+  <!-- ==================== DEVICES ==================== -->
   <section id="tab-devices" class="stage active">
-    <h2>Devices</h2>
-    <p class="sub">Direct LAN UDP + WebSocket &amp; Wireless ADB bridge for Omarchy OS.</p>
-    <div class="card">
-      <div class="row between">
-        <div>
-          <strong id="devStatus">Scanning for Android devices…</strong>
-          <div class="mono" style="color:var(--muted);margin-top:4px" id="devMeta"></div>
-        </div>
-        <div class="row">
-          <button class="btn" onclick="refreshAll()">Refresh</button>
-          <button class="btn danger" onclick="post('/api/adb/disconnect',{})">Disconnect</button>
-        </div>
+    <div class="stage-header">
+      <div>
+        <div class="eyebrow eyebrow-cyan" id="devEyebrow">DEVICES · STANDBY</div>
+        <h2 id="devHeadline">Connect Android</h2>
       </div>
-      <div class="warn" id="sysWarn"></div>
+      <button class="btn" onclick="openPairModal()">+ Pair Another</button>
     </div>
-    <div class="card">
-      <strong style="display:block;margin-bottom:10px">Pair or Connect Wireless Debugging</strong>
-      <div class="row">
-        <input id="pairAddr" type="text" placeholder="IP:Port (e.g. 192.168.1.73:37123)" style="width:230px" />
-        <input id="pairCode" type="text" placeholder="6-digit code (pair only)" style="width:170px" />
-        <button class="btn primary" onclick="pairDevice()">Pair</button>
-        <button class="btn" onclick="connectDevice()">Connect</button>
+
+    <div class="devices-hero">
+      <svg class="hero-butterfly" viewBox="0 0 512 512" fill="none">
+        <defs>
+          <linearGradient id="hwl" x1="112" y1="128" x2="246" y2="384" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E879F9"/><stop offset="100%" stop-color="#6366F1"/></linearGradient>
+          <linearGradient id="hwr" x1="400" y1="128" x2="266" y2="384" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#10B981"/></linearGradient>
+        </defs>
+        <path d="M244 244 C216 168 158 124 114 136 C86 144 88 198 118 238 C142 270 192 274 244 260 Z" fill="url(#hwl)"/>
+        <path d="M244 274 C198 278 144 294 138 338 C134 368 164 382 192 366 C218 352 236 316 244 282 Z" fill="url(#hwl)" fill-opacity=".78"/>
+        <path d="M268 244 C296 168 354 124 398 136 C426 144 424 198 394 238 C370 270 320 274 268 260 Z" fill="url(#hwr)"/>
+        <path d="M268 274 C314 278 368 294 374 338 C378 368 348 382 320 366 C294 352 276 316 268 282 Z" fill="url(#hwr)" fill-opacity=".78"/>
+      </svg>
+
+      <div class="hero-status-line">
+        <h3 id="devHeroStatus">Scanning for Android devices…</h3>
+        <span class="rtt-chip" id="devHeroRtt" style="display:none"></span>
       </div>
-      <div class="mono" id="pairFeedback" style="margin-top:10px;color:var(--cyan)"></div>
-      <div id="discoveredList" style="margin-top:12px"></div>
+      <p class="hero-desc" id="devHeroDesc">Enable Wireless Debugging on Android and open Jync Companion, or click Pair Another above.</p>
+
+      <div class="hero-orb-row">
+        <button class="btn" onclick="switchTab('deck')">
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="4" width="5" height="7" rx="1.2"/><rect x="9.5" y="4" width="5" height="7" rx="1.2"/><rect x="16" y="4" width="5" height="7" rx="1.2"/><rect x="3" y="13" width="5" height="7" rx="1.2"/><rect x="9.5" y="13" width="5" height="7" rx="1.2"/><rect x="16" y="13" width="5" height="7" rx="1.2"/></svg>
+          Deck
+        </button>
+
+        <button class="orb-btn" id="heroOrbBtn" onclick="handleOrbClick()">
+          <span class="orb-check" id="orbIcon">⚡</span>
+          <span class="orb-main" id="orbMain">Connect</span>
+          <span class="orb-sub" id="orbSub">Pair / Scan</span>
+        </button>
+
+        <button class="btn" onclick="switchTab('apps')">
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+          Apps
+        </button>
+      </div>
+
+      <div id="heroDiscovered" class="row" style="justify-content:center;margin-top:8px"></div>
+
+      <div class="sys-banner" id="sysWarnBanner">
+        <span id="sysWarnText"></span>
+        <button class="btn" style="padding:5px 11px;font-size:11.5px" onclick="reinitUinput()">Retry Input</button>
+      </div>
     </div>
-    <div class="card">
-      <div class="row between" style="margin-bottom:10px">
-        <div>
-          <strong>Updates (Omarchy + Android Companion)</strong>
-          <div class="mono" style="color:var(--muted);margin-top:4px" id="updMeta">Current: checking…</div>
-        </div>
-        <button class="btn" onclick="checkUpdates()">Check for Updates</button>
-      </div>
-      <div class="row">
-        <button class="btn primary" id="updBothBtn" onclick="applyUpdate('both')">Update Both</button>
-        <button class="btn" id="updDeskBtn" onclick="applyUpdate('desktop')">Update Omarchy App</button>
-        <button class="btn" id="updAndBtn" onclick="applyUpdate('companion')">Update Android APK</button>
-      </div>
-      <div class="mono" id="updMsg" style="margin-top:10px;color:var(--cyan)"></div>
+
+    <div class="stage-footer-bar">
+      <span class="mono" id="devFooterLeft">Loopback 127.0.0.1:27183 · LAN :27186</span>
+      <span>Apps · Deck · Continuity Cam · Trackpad · Notifications</span>
     </div>
   </section>
 
-  <section id="tab-monitor" class="stage">
-    <h2>External Monitor</h2>
-    <p class="sub">Extend your Hyprland desktop onto Android with native headless virtual displays, or mirror D1/D2 with interactive touch.</p>
-    <div class="card">
-      <div class="row between" style="margin-bottom:14px">
-        <strong id="monStatus">Idle</strong>
-        <button class="btn danger" id="monStopBtn" style="display:none" onclick="post('/api/linux/display/stop',{})">Stop</button>
-      </div>
-      <div class="row" id="monButtons"></div>
-      <div class="err" id="monErr"></div>
-    </div>
-  </section>
-
-  <section id="tab-deck" class="stage">
-    <h2>Hyprland Deck</h2>
-    <p class="sub">Pin Omarchy apps to appear in the Android Deck with live focus sync and 4-way monitor/fullscreen swipes.</p>
-    <div class="card">
-      <div class="row between">
-        <strong>Installed Applications</strong>
-        <span class="mono" style="color:var(--muted)">Click to pin / unpin</span>
-      </div>
-      <div class="grid" id="deckGrid"></div>
-    </div>
-  </section>
-
+  <!-- ==================== APPS & MIRROR ==================== -->
   <section id="tab-apps" class="stage">
-    <h2>Android Apps &amp; Screen Mirror</h2>
-    <p class="sub">Launch Android apps or stream your phone screen live via hardware WebCodecs.</p>
-    <div class="card">
+    <div class="stage-header">
+      <div>
+        <div class="eyebrow eyebrow-cyan">NATIVE WINDOWS</div>
+        <h2>Apps &amp; Screen Mirror</h2>
+      </div>
       <div class="row">
-        <button class="btn primary" onclick="startPhoneMirror()">Mirror Phone Screen</button>
-        <button class="btn danger" onclick="post('/api/apps/stop',{})">Stop Mirror</button>
-        <button class="btn" onclick="androidNav(1)">Back</button>
-        <button class="btn" onclick="androidNav(2)">Home</button>
-        <button class="btn" onclick="androidNav(3)">Recents</button>
+        <button class="btn" onclick="startPhoneMirror()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          Mirror Display
+        </button>
+        <button class="btn btn-icon" title="Refresh apps" onclick="loadAndroidApps(true)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
       </div>
-      <canvas id="mirrorCanvas" width="540" height="1200"></canvas>
     </div>
-    <div class="card">
-      <strong>Installed Android Apps</strong>
-      <div class="grid" id="androidAppsGrid"></div>
-    </div>
-  </section>
 
-  <section id="tab-camera" class="stage">
-    <h2>Continuity Camera</h2>
-    <p class="sub">Stream your Android phone camera into a Linux v4l2loopback virtual webcam for Chrome, Zoom, Meet, and OBS.</p>
-    <div class="card">
-      <div class="row between">
-        <div>
-          <strong id="camStatus">Idle</strong>
-          <div class="mono" style="color:var(--muted);margin-top:4px" id="camDev"></div>
-        </div>
+    <input id="androidAppSearch" class="search-input" type="text" placeholder="Search Android apps…" oninput="renderAndroidApps()" style="max-width:340px" />
+
+    <div class="mirror-panel" id="mirrorPanel">
+      <div class="row between" style="width:100%">
+        <strong style="font-size:13px">Live Android Display (WebCodecs)</strong>
         <div class="row">
-          <button class="btn primary" onclick="post('/api/linux/camera/start',{lens:'rear'})">Start Rear</button>
-          <button class="btn" onclick="post('/api/linux/camera/start',{lens:'front'})">Start Front</button>
-          <button class="btn danger" onclick="post('/api/linux/camera/stop',{})">Stop</button>
+          <button class="btn" style="padding:5px 11px;font-size:11.5px" onclick="androidNav(1)">Back</button>
+          <button class="btn" style="padding:5px 11px;font-size:11.5px" onclick="androidNav(2)">Home</button>
+          <button class="btn" style="padding:5px 11px;font-size:11.5px" onclick="androidNav(3)">Recents</button>
+          <button class="btn btn-danger" style="padding:5px 11px;font-size:11.5px" onclick="closePhoneMirror()">Close</button>
         </div>
       </div>
-      <div class="err" id="camErr"></div>
+      <canvas id="mirrorCanvas" width="540" height="1170"></canvas>
+    </div>
+
+    <div class="apps-grid" id="androidAppsGrid"></div>
+
+    <div class="stage-footer-bar" style="margin-top:20px">
+      <span>Hardware WebCodecs Android screen streaming · Zero scrcpy</span>
+      <span id="appsCountText" class="mono"></span>
     </div>
   </section>
 
-  <section id="tab-trackpad" class="stage">
-    <h2>Wireless Trackpad</h2>
-    <p class="sub">Kernel /dev/uinput mouse, multi-touch scroll, pinch zoom, and Hyprland workspace gestures.</p>
+  <!-- ==================== MONITOR ==================== -->
+  <section id="tab-monitor" class="stage">
+    <div class="stage-header">
+      <div>
+        <h2>Monitor</h2>
+        <p class="sub">Use your Android phone as an extended Hyprland display or interactive mirror (D1 / D2).</p>
+      </div>
+      <button class="btn btn-danger" id="monStopBtn" style="display:none" onclick="stopDisplay()">■ Stop Display</button>
+    </div>
+
     <div class="card">
-      <div class="row between">
-        <div>
-          <strong id="tpStatus">Enabled</strong>
-          <div class="mono" style="color:var(--muted);margin-top:4px" id="tpMeta"></div>
+      <div class="mon-status-header">
+        <div class="mon-status-left">
+          <span class="dot" id="monLiveDot"></span>
+          <span id="monStatusText">Display Idle</span>
         </div>
-        <button class="btn primary" id="tpToggleBtn" onclick="toggleTrackpad()">Toggle</button>
+        <span class="mon-res-badge" id="monResText"></span>
+      </div>
+      <div class="mon-pills" id="monButtons"></div>
+      <div class="mon-err" id="monErr"></div>
+    </div>
+
+    <div class="card arrange-card">
+      <div class="arrange-head">
+        <div class="row" style="gap:10px">
+          <span class="arrange-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+            Live Arrangement &amp; Preview
+          </span>
+          <span class="arrange-hint">Drag any monitor to rearrange · Click to mirror</span>
+        </div>
+        <span class="arrange-tag" id="monArrangeTag">HYPRLAND</span>
+      </div>
+      <div class="arrange-canvas" id="arrangeCanvas"></div>
+    </div>
+  </section>
+
+  <!-- ==================== DECK ==================== -->
+  <section id="tab-deck" class="stage">
+    <div class="stage-header">
+      <div>
+        <div class="eyebrow eyebrow-amber">APP DECK</div>
+        <h2>Allowed Deck Apps</h2>
+      </div>
+      <button class="btn" onclick="syncDeckNow()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        Sync Now
+      </button>
+    </div>
+
+    <div class="deck-toolbar">
+      <input id="deckSearch" class="search-input" type="text" placeholder="Search installed apps…" oninput="renderDeckList()" style="width:300px" />
+      <span class="deck-legend">Cyan = Focused · Green = Open · Grey = Closed</span>
+    </div>
+
+    <div class="deck-list" id="deckList"></div>
+
+    <div class="stage-footer-bar" style="margin-top:16px">
+      <span>Portrait Trackpad: press &amp; hold pad for Deck · Landscape Trackpad: 70% Pad / 30% Deck Grid</span>
+    </div>
+  </section>
+
+  <!-- ==================== CONTINUITY CAM ==================== -->
+  <section id="tab-camera" class="stage">
+    <div class="stage-header">
+      <div>
+        <div class="eyebrow eyebrow-rose">CONTINUITY CAMERA</div>
+        <h2>Android Camera Studio</h2>
+      </div>
+      <span class="status-pill" id="camDevPill">v4l2loopback</span>
+    </div>
+
+    <div class="cam-viewport">
+      <svg class="cam-icon-big" viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="6" width="14" height="12" rx="2.8"/><path d="M16 10l6-3.2v10.4L16 14z"/></svg>
+      <strong id="camStatusTitle" style="font-size:17px">Camera Standby</strong>
+      <p class="sub" id="camStatusSub" style="max-width:440px;margin-top:6px">Tap Start below to stream hardware H.264 video from your Android into a Linux v4l2loopback webcam.</p>
+      <div class="mon-err" id="camErr"></div>
+
+      <div class="cam-dock">
+        <button class="btn btn-rose" id="camStartStopBtn" onclick="toggleCamera()">▶ Start</button>
+        <button class="btn" id="camLensBtn" onclick="toggleCameraLens()">Rear</button>
+      </div>
+    </div>
+
+    <div class="stage-footer-bar" style="margin-top:14px">
+      <span>For Meet / Zoom / OBS: <code class="mono">sudo pacman -S v4l2loopback-dkms &amp;&amp; sudo modprobe v4l2loopback card_label="Jync Camera" exclusive_caps=1</code></span>
+    </div>
+  </section>
+
+  <!-- ==================== TRACKPAD ==================== -->
+  <section id="tab-trackpad" class="stage">
+    <div class="stage-header">
+      <div>
+        <div class="eyebrow eyebrow-teal">WIRELESS INPUT</div>
+        <h2>Trackpad &amp; Gestures</h2>
+      </div>
+      <span class="status-pill ok" id="tpUinputPill" onclick="reinitUinput()">/dev/uinput Active</span>
+    </div>
+
+    <div class="tp-controls-bar">
+      <label class="chk-label">
+        <input type="checkbox" id="tpEnableChk" checked onchange="saveTrackpadSettings()" />
+        Enable Trackpad
+      </label>
+      <label class="chk-label">
+        <input type="checkbox" id="tpNaturalChk" checked onchange="saveTrackpadSettings()" />
+        Natural Scrolling
+      </label>
+      <div class="speed-control">
+        <span>Speed</span>
+        <input type="range" id="tpSpeedRange" min="0.5" max="3.0" step="0.1" value="1.4" oninput="onSpeedPreview()" onchange="saveTrackpadSettings()" />
+        <span class="mono" id="tpSpeedVal" style="min-width:34px">1.4×</span>
+      </div>
+    </div>
+
+    <div class="sys-banner" id="tpWarnBanner" style="max-width:100%;margin-bottom:14px">
+      <span id="tpWarnText"></span>
+      <button class="btn" style="padding:5px 11px;font-size:11.5px" onclick="reinitUinput()">Re-init /dev/uinput</button>
+    </div>
+
+    <div class="gesture-table">
+      <div class="gesture-row">
+        <div>
+          <strong>1-Finger Move, Tap &amp; Haptic Drag</strong>
+          <p>Accelerated kernel /dev/uinput pointer, click, double-click, and tactile press-and-drag</p>
+        </div>
+        <span class="gesture-tag">1F</span>
+      </div>
+      <div class="gesture-row">
+        <div>
+          <strong>2-Finger Scroll, Right-Click &amp; Pinch</strong>
+          <p>High-resolution Wayland smooth scrolling, context menu, and Ctrl+/Ctrl− zoom</p>
+        </div>
+        <span class="gesture-tag">2F</span>
+      </div>
+      <div class="gesture-row">
+        <div>
+          <strong>Top Gesture Bar (Screenshot-Safe)</strong>
+          <p>1-finger swipe ◀/▶ Hyprland Workspaces, ▲/Tap Expo Overview, ▼ Cycle Windows</p>
+        </div>
+        <span class="gesture-tag">BAR</span>
+      </div>
+      <div class="gesture-row">
+        <div>
+          <strong>4-Finger Swipes, Pinch &amp; Spread</strong>
+          <p>Switch Workspaces, Hyprexpo Overview, Walker App Launcher, and Special Desktop</p>
+        </div>
+        <span class="gesture-tag">4F</span>
+      </div>
+      <div class="gesture-row">
+        <div>
+          <strong>Long-Press Pad / Landscape Split</strong>
+          <p>Portrait long-press opens Deck · Landscape splits 70% Pad / 30% Deck Grid</p>
+        </div>
+        <span class="gesture-tag">DECK</span>
       </div>
     </div>
   </section>
 
+  <!-- ==================== NOTIFICATIONS ==================== -->
   <section id="tab-notifications" class="stage">
-    <h2>Notifications</h2>
-    <p class="sub">Android notifications mirrored to Omarchy (mako/swaync) with quick dismiss and reply.</p>
-    <div id="notifList"></div>
+    <div class="stage-header">
+      <div>
+        <div class="eyebrow eyebrow-indigo">TWO-WAY SYNC</div>
+        <h2>Notifications</h2>
+      </div>
+      <div class="toggle-switch" onclick="toggleNotifSync()">
+        <span>Sync</span>
+        <div class="switch-track on" id="notifSwitchTrack"><div class="switch-thumb"></div></div>
+      </div>
+    </div>
+
+    <div id="notifList" style="flex:1;display:flex;flex-direction:column;gap:10px"></div>
   </section>
 </main>
 
+<!-- Backdrop for Popovers & Modals -->
+<div class="popover-backdrop" id="modalBackdrop" onclick="closeOverlays()"></div>
+
+<!-- Floating Jync Updates Popover (matches macOS) -->
+<div class="updater-popover" id="updaterPopover">
+  <div class="row between">
+    <div class="row" style="gap:8px">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="12" r="10"/><path d="M12 7v8m0 0-3.5-3.5M12 15l3.5-3.5" stroke="#181830" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+      <strong style="font-size:15px">Jync Updates</strong>
+    </div>
+    <button class="btn" style="padding:4px 11px;font-size:11.5px" onclick="checkUpdates()">Check</button>
+  </div>
+  <div class="mono" style="font-size:12px;color:var(--muted);line-height:1.5" id="updPopMeta">Current: checking…</div>
+  <div style="font-size:12.5px;font-weight:600;color:var(--cyan)" id="updPopMsg">Ready to check for updates</div>
+  <button class="upd-primary-btn" id="updBothBtn" onclick="applyUpdate('both')">✦ Update App + Companion</button>
+  <div class="upd-sec-row">
+    <button class="upd-sec-btn" id="updDeskBtn" onclick="applyUpdate('desktop')">Desktop Only</button>
+    <button class="upd-sec-btn" id="updAndBtn" onclick="applyUpdate('companion')">Companion Only</button>
+  </div>
+</div>
+
+<!-- Pair / Connect Modal -->
+<div class="pair-modal" id="pairModal">
+  <div class="row between">
+    <div>
+      <strong style="font-size:17px">Pair or Connect Android</strong>
+      <p style="font-size:12px;color:var(--muted);margin-top:3px">Settings → Developer options → Wireless debugging</p>
+    </div>
+    <button class="btn btn-icon" onclick="closeOverlays()">✕</button>
+  </div>
+
+  <div class="row">
+    <input id="pairAddr" class="text-input" type="text" placeholder="IP:Port (e.g. 192.168.1.73:37123)" style="flex:1;min-width:190px" />
+    <input id="pairCode" class="text-input" type="text" placeholder="6-digit code" style="width:140px" />
+  </div>
+  <div class="row">
+    <button class="btn btn-cyan" onclick="pairDevice()">Pair Device</button>
+    <button class="btn" onclick="connectDevice()">Connect</button>
+  </div>
+  <div class="mono" id="pairFeedback" style="font-size:12px;color:var(--cyan)"></div>
+  <div id="modalDiscovered"></div>
+</div>
+
 <script>
-let pinnedSet = new Set();
-let trackpadEnabled = true;
+const STATE = {
+  tab: 'devices',
+  connected: false,
+  status: {},
+  linux: {},
+  devices: {},
+  update: {},
+  androidApps: [],
+  deckInstalled: [],
+  deckLive: [],
+  pinnedSet: new Set(),
+  camLens: 'rear',
+  camActive: false,
+  notifEnabled: true,
+  draggingMonitor: null,
+  lastLayoutSig: '',
+  previewTimer: null,
+  previewTick: 0,
+};
+
+const BACKDROPS = {
+  devices_on:    ['rgba(16,185,129,0.28)', 'rgba(56,189,248,0.24)', 'rgba(13,148,136,0.14)'],
+  devices_off:   ['rgba(232,121,249,0.22)', 'rgba(99,102,241,0.22)', 'rgba(56,189,248,0.10)'],
+  apps:          ['rgba(37,99,235,0.26)', 'rgba(56,189,248,0.20)', 'rgba(30,58,138,0.16)'],
+  monitor:       ['rgba(79,70,229,0.25)', 'rgba(56,189,248,0.18)', 'rgba(109,40,217,0.16)'],
+  deck:          ['rgba(217,119,6,0.22)', 'rgba(147,51,234,0.18)', 'rgba(245,158,11,0.10)'],
+  camera:        ['rgba(225,29,72,0.24)', 'rgba(159,18,57,0.18)', 'rgba(126,34,206,0.14)'],
+  trackpad:      ['rgba(16,185,129,0.24)', 'rgba(20,184,166,0.20)', 'rgba(6,78,59,0.18)'],
+  notifications: ['rgba(99,102,241,0.26)', 'rgba(139,92,246,0.22)', 'rgba(55,48,163,0.16)'],
+};
+
+function updateBackdrop() {
+  const key = STATE.tab === 'devices' ? (STATE.connected ? 'devices_on' : 'devices_off') : STATE.tab;
+  const [a, b, c] = BACKDROPS[key] || BACKDROPS.devices_on;
+  const root = document.documentElement.style;
+  root.setProperty('--glow-a', a);
+  root.setProperty('--glow-b', b);
+  root.setProperty('--glow-c', c);
+}
+
+function switchTab(tab) {
+  STATE.tab = tab;
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.stage').forEach(s => s.classList.toggle('active', s.id === 'tab-' + tab));
+  updateBackdrop();
+  if (tab === 'deck') loadDeckApps();
+  if (tab === 'apps') loadAndroidApps(false);
+  if (tab === 'notifications') loadNotifs();
+  if (tab === 'monitor') renderMonitorCanvas(true);
+}
 
 document.querySelectorAll('.nav-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.stage').forEach(s => s.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-    if (btn.dataset.tab === 'deck') loadDeckApps();
-    if (btn.dataset.tab === 'apps') loadAndroidApps();
-    if (btn.dataset.tab === 'notifications') loadNotifs();
-  });
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
+function closeOverlays() {
+  document.getElementById('modalBackdrop').classList.remove('open');
+  document.getElementById('updaterPopover').classList.remove('open');
+  document.getElementById('pairModal').classList.remove('open');
+}
+
+function toggleUpdaterPopover() {
+  const pop = document.getElementById('updaterPopover');
+  const isOpen = pop.classList.contains('open');
+  closeOverlays();
+  if (!isOpen) {
+    document.getElementById('modalBackdrop').classList.add('open');
+    pop.classList.add('open');
+    fetch('/api/update/status').then(r => r.json()).then(renderUpdateStatus).catch(() => {});
+  }
+}
+
+function openPairModal() {
+  closeOverlays();
+  document.getElementById('modalBackdrop').classList.add('open');
+  document.getElementById('pairModal').classList.add('open');
+  document.getElementById('pairAddr').focus();
+}
+
 async function post(url, body) {
-  const res = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
-  setTimeout(refreshAll, 250);
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  setTimeout(refreshAll, 220);
   return res.json().catch(() => ({}));
 }
 
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
 function parseHostPort(raw) {
-  const s = raw.trim();
+  const s = (raw || '').trim();
   const idx = s.lastIndexOf(':');
   if (idx <= 0) return null;
   const host = s.slice(0, idx).trim();
@@ -359,130 +1621,329 @@ async function connectDevice(explicitHost, explicitPort) {
   const res = await post('/api/adb/connect', { host: hp.host, port: hp.port });
   if (res.ok) {
     fb.style.color = 'var(--emerald)';
-    fb.textContent = res.output || `Connected to ${hp.host}:${hp.port}`;
+    fb.textContent = `Connected to ${hp.host}:${hp.port}`;
+    setTimeout(closeOverlays, 600);
   } else {
     fb.style.color = '#fda4af';
     fb.textContent = res.error || res.output || 'Connection failed';
   }
 }
 
-async function toggleTrackpad() {
-  trackpadEnabled = !trackpadEnabled;
-  await post('/api/linux/trackpad', { enabled: trackpadEnabled });
+async function handleOrbClick() {
+  if (STATE.connected) {
+    await post('/api/adb/disconnect', {});
+  } else {
+    openPairModal();
+  }
+}
+
+async function reinitUinput() {
+  await post('/api/linux/trackpad/reinit', {});
+}
+
+/* ================= MONITOR START / STOP / ARRANGE ================= */
+async function startExtend() {
+  await post('/api/linux/display/start', { mode: 'extend', width: 1600, height: 900, fps: 60, bitrate: 6000000 });
+}
+
+async function startMirror(displayIndex) {
+  await post('/api/linux/display/start', { mode: 'mirror', displayIndex, fps: 60, bitrate: 6000000 });
+}
+
+async function stopDisplay() {
+  await post('/api/linux/display/stop', {});
+}
+
+function renderMonitorSection(d, layout) {
+  const active = !!d.active;
+  const isExtend = active && d.mode === 'extend';
+  const mirrorIdx = (active && d.mode === 'mirror') ? (d.activeDisplayIndex || 1) : -1;
+
+  document.getElementById('monLiveDot').className = 'dot' + (active ? ' ok' : '');
+  document.getElementById('monStopBtn').style.display = active ? 'inline-flex' : 'none';
+  document.getElementById('monErr').textContent = d.errorMessage || '';
+
+  if (active) {
+    const label = isExtend
+      ? `Extending as Jync Display (${d.width}×${d.height})`
+      : `Mirroring Display D${mirrorIdx} (${d.width}×${d.height})`;
+    document.getElementById('monStatusText').textContent = label;
+    document.getElementById('monResText').textContent = `${(d.width||0).toLocaleString()}×${(d.height||0).toLocaleString()} · ${d.fps||60}fps`;
+    document.getElementById('monArrangeTag').textContent = isExtend ? 'EXTEND · Jync' : `MIRROR · D${mirrorIdx}`;
+  } else {
+    document.getElementById('monStatusText').textContent = 'Monitor Standby';
+    document.getElementById('monResText').textContent = `${(d.displays||[]).length} display(s)`;
+    document.getElementById('monArrangeTag').textContent = 'IDLE';
+  }
+
+  const checkSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.2 11 14.7 15.8 9.5" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
+  const dispSvg  = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>`;
+
+  const btnsHtml = [
+    `<button class="mon-mode-btn ${isExtend ? 'active' : ''}" onclick="startExtend()">
+      ${isExtend ? checkSvg : dispSvg}
+      <span>Extend (Jync Display)</span>
+    </button>`,
+    ...(d.displays || []).map(m => {
+      const isThisMirror = mirrorIdx === m.index;
+      return `<button class="mon-mode-btn ${isThisMirror ? 'active' : ''}" onclick="startMirror(${m.index})">
+        ${isThisMirror ? checkSvg : dispSvg}
+        <span>Mirror D${m.index} · ${esc(m.name)}</span>
+      </button>`;
+    })
+  ].join('');
+
+  const monBtns = document.getElementById('monButtons');
+  if (monBtns.dataset.sig !== btnsHtml) {
+    monBtns.innerHTML = btnsHtml;
+    monBtns.dataset.sig = btnsHtml;
+  }
+
+  if (!STATE.draggingMonitor) {
+    renderMonitorCanvas(false);
+  }
+}
+
+function renderMonitorCanvas(force) {
+  const canvas = document.getElementById('arrangeCanvas');
+  if (!canvas) return;
+  const layout = (STATE.linux.displayLayout || []).map(m => ({ ...m }));
+  const sig = JSON.stringify(layout);
+  if (!force && sig === STATE.lastLayoutSig && canvas.children.length > 0) return;
+  STATE.lastLayoutSig = sig;
+
+  if (!layout.length) {
+    canvas.innerHTML = `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px">No Hyprland monitors detected</div>`;
+    return;
+  }
+
+  const cw = canvas.clientWidth || 620;
+  const ch = canvas.clientHeight || 235;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  layout.forEach(m => {
+    minX = Math.min(minX, m.x);
+    minY = Math.min(minY, m.y);
+    maxX = Math.max(maxX, m.x + m.width);
+    maxY = Math.max(maxY, m.y + m.height);
+  });
+  const totalW = Math.max(1, maxX - minX);
+  const totalH = Math.max(1, maxY - minY);
+  const pad = 28;
+  const scale = Math.min((cw - pad * 2) / totalW, (ch - pad * 2) / totalH);
+  const offsetX = (cw - totalW * scale) / 2;
+  const offsetY = (ch - totalH * scale) / 2;
+
+  canvas.innerHTML = '';
+  layout.forEach(m => {
+    const el = document.createElement('div');
+    el.className = 'mon-tile' + (m.isStreaming ? ' streaming' : '');
+    const left = offsetX + (m.x - minX) * scale;
+    const top = offsetY + (m.y - minY) * scale;
+    const w = Math.max(54, m.width * scale);
+    const h = Math.max(36, m.height * scale);
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.width = `${w}px`;
+    el.style.height = `${h}px`;
+    el.dataset.name = m.name;
+
+    const label = m.isVirtual ? 'Jync' : `D${m.index}`;
+    if (m.isStreaming) {
+      el.innerHTML = `
+        <img class="mon-tile-preview" id="liveMonPreviewImg" src="/api/linux/display/preview.jpg?t=${Date.now()}" onerror="this.style.display='none'" />
+        <div class="mon-tile-pill"><span class="dot ok" style="width:6px;height:6px;box-shadow:none"></span>${esc(label)}</div>
+        <div class="mon-tile-label" style="opacity:0.9">${esc(label)}</div>
+        <div class="mon-tile-res">${m.width.toLocaleString()}×${m.height.toLocaleString()}</div>`;
+    } else {
+      el.innerHTML = `
+        <div class="mon-tile-label">${esc(label)}</div>
+        <div class="mon-tile-res">${m.width.toLocaleString()}×${m.height.toLocaleString()}</div>`;
+    }
+
+    el.addEventListener('pointerdown', ev => {
+      ev.preventDefault();
+      el.setPointerCapture(ev.pointerId);
+      const startClientX = ev.clientX;
+      const startClientY = ev.clientY;
+      const origLeft = left;
+      const origTop = top;
+      let moved = false;
+      STATE.draggingMonitor = { name: m.name };
+      el.classList.add('dragging');
+
+      const onMove = mv => {
+        const dx = mv.clientX - startClientX;
+        const dy = mv.clientY - startClientY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        el.style.left = `${origLeft + dx}px`;
+        el.style.top = `${origTop + dy}px`;
+      };
+
+      const onUp = async up => {
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        el.classList.remove('dragging');
+        STATE.draggingMonitor = null;
+
+        if (!moved) {
+          if (!m.isVirtual) startMirror(m.index);
+          return;
+        }
+
+        const dxPx = (up.clientX - startClientX) / scale;
+        const dyPx = (up.clientY - startClientY) / scale;
+        let newX = Math.round(m.x + dxPx);
+        let newY = Math.round(m.y + dyPx);
+
+        // Magnetic edge snapping to neighboring monitors (within 110px)
+        const snap = 110;
+        for (const other of layout) {
+          if (other.name === m.name) continue;
+          if (Math.abs(newX - (other.x + other.width)) < snap) newX = other.x + other.width;
+          else if (Math.abs((newX + m.width) - other.x) < snap) newX = other.x - m.width;
+          else if (Math.abs(newX - other.x) < snap) newX = other.x;
+
+          if (Math.abs(newY - (other.y + other.height)) < snap) newY = other.y + other.height;
+          else if (Math.abs((newY + m.height) - other.y) < snap) newY = other.y - m.height;
+          else if (Math.abs(newY - other.y) < snap) newY = other.y;
+        }
+
+        const updates = layout.map(item => ({
+          name: item.name,
+          width: item.width,
+          height: item.height,
+          refreshRate: item.refreshRate || 60,
+          scale: item.scale || 1,
+          x: item.name === m.name ? newX : item.x,
+          y: item.name === m.name ? newY : item.y,
+        }));
+        await post('/api/linux/display/arrange', { monitors: updates });
+      };
+
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+    });
+
+    canvas.appendChild(el);
+  });
+}
+
+/* ================= DECK ================= */
+async function loadDeckApps() {
+  const data = await fetch('/api/linux/deck/apps').then(r => r.json()).catch(() => ({}));
+  STATE.pinnedSet = new Set(data.pinned || []);
+  STATE.deckInstalled = data.installed || [];
+  STATE.deckLive = data.live || [];
+  renderDeckList();
+}
+
+async function syncDeckNow() {
+  await fetch('/api/linux/deck/sync').catch(() => {});
+  await loadDeckApps();
+}
+
+function renderDeckList() {
+  const q = (document.getElementById('deckSearch')?.value || '').trim().toLowerCase();
+  const liveByID = new Map(STATE.deckLive.map(a => [a.bundleId, a]));
+
+  const items = STATE.deckInstalled
+    .filter(a => !q || (a.name || '').toLowerCase().includes(q) || (a.id || '').toLowerCase().includes(q))
+    .sort((a, b) => {
+      const pa = STATE.pinnedSet.has(a.id) ? 0 : 1;
+      const pb = STATE.pinnedSet.has(b.id) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return (a.name || '').localeCompare(b.name || '');
+    })
+    .slice(0, 80);
+
+  const el = document.getElementById('deckList');
+  if (!items.length) {
+    el.innerHTML = `<div class="card" style="text-align:center;color:var(--muted)">No matching applications found.</div>`;
+    return;
+  }
+
+  el.innerHTML = items.map(app => {
+    const pinned = STATE.pinnedSet.has(app.id);
+    const live = liveByID.get(app.id);
+    const badges = [];
+    if (live?.isFrontmost) badges.push(`<span class="chip chip-cyan">Focused</span>`);
+    else if (live?.isFullscreen) badges.push(`<span class="chip chip-green">Fullscreen</span>`);
+    else if (live?.isRunning) badges.push(`<span class="chip chip-green">Opened</span>`);
+    if (live?.displayIndex) badges.push(`<span class="chip chip-dim">D${live.displayIndex}</span>`);
+    if ((live?.windows || []).length > 1) badges.push(`<span class="chip chip-dim">${live.windows.length} windows</span>`);
+
+    const iconHtml = live?.iconPngBase64
+      ? `<img src="data:image/png;base64,${live.iconPngBase64}" />`
+      : esc((app.name || '?').charAt(0).toUpperCase());
+
+    return `<div class="deck-row">
+      <div class="deck-row-left">
+        <div class="deck-app-icon">${iconHtml}</div>
+        <div class="deck-meta">
+          <div class="deck-title-line"><strong>${esc(app.name)}</strong>${badges.join('')}</div>
+          <div class="deck-id">${esc(app.id)}</div>
+        </div>
+      </div>
+      <button class="btn ${pinned ? 'btn-yellow' : ''}" style="min-width:96px;justify-content:center" onclick="togglePin(${JSON.stringify(app.id)})">
+        ${pinned ? 'In Deck ✓' : '+ Add'}
+      </button>
+    </div>`;
+  }).join('');
+}
+
+async function togglePin(id) {
+  if (STATE.pinnedSet.has(id)) STATE.pinnedSet.delete(id); else STATE.pinnedSet.add(id);
+  renderDeckList();
+  await post('/api/linux/deck/pin', { pinned: Array.from(STATE.pinnedSet) });
+  loadDeckApps();
+}
+
+/* ================= ANDROID APPS & MIRROR ================= */
+async function loadAndroidApps(force) {
+  if (!force && STATE.androidApps.length > 0) { renderAndroidApps(); return; }
+  const data = await fetch('/api/linux/android/apps').then(r => r.json()).catch(() => ({}));
+  STATE.androidApps = data.apps || [];
+  renderAndroidApps();
+}
+
+function renderAndroidApps() {
+  const q = (document.getElementById('androidAppSearch')?.value || '').trim().toLowerCase();
+  const list = STATE.androidApps.filter(a => !q || (a.label||'').toLowerCase().includes(q) || (a.packageName||'').toLowerCase().includes(q));
+  document.getElementById('appsCountText').textContent = `${list.length} apps`;
+  const grid = document.getElementById('androidAppsGrid');
+  if (!list.length) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted)">${STATE.connected ? 'Waiting for Android app catalog…' : 'Connect your Android phone to browse apps.'}</div>`;
+    return;
+  }
+  grid.innerHTML = list.map(a => `
+    <div class="android-app-card" onclick="launchAndroidApp(${JSON.stringify(a.packageName)})">
+      ${a.iconPngBase64
+        ? `<img src="data:image/png;base64,${a.iconPngBase64}" />`
+        : `<div class="app-monogram">${esc((a.label||'?').charAt(0).toUpperCase())}</div>`}
+      <span>${esc(a.label)}</span>
+    </div>`).join('');
+}
+
+async function launchAndroidApp(pkg) {
+  await post('/api/apps/launch', { packageName: pkg });
+  document.getElementById('mirrorPanel').classList.add('open');
+  connectScreenWS();
 }
 
 async function startPhoneMirror() {
-  await post('/api/apps/launch', { packageName: '' });
+  document.getElementById('mirrorPanel').classList.add('open');
   connectScreenWS();
+}
+
+function closePhoneMirror() {
+  document.getElementById('mirrorPanel').classList.remove('open');
+  if (screenWS) { screenWS.close(); screenWS = null; }
 }
 
 function androidNav(action) {
   post('/api/linux/android/input', { opcode: 5, action });
 }
 
-async function refreshAll() {
-  try {
-    const [st, lx, devs] = await Promise.all([
-      fetch('/api/status').then(r => r.json()),
-      fetch('/api/linux/status').then(r => r.json()),
-      fetch('/api/devices').then(r => r.json()).catch(() => ({})),
-    ]);
-    const discEl = document.getElementById('discoveredList');
-    const svcs = (devs.services || []).filter(s => s.host && s.port);
-    if (svcs.length) {
-      discEl.innerHTML = `<div class="mono" style="color:var(--muted);margin-bottom:6px">Discovered on LAN:</div>` +
-        `<div class="row">` + svcs.map(s =>
-          `<button class="btn" onclick="document.getElementById('pairAddr').value='${s.host}:${s.port}';${s.kind === 'connect' ? `connectDevice('${s.host}',${s.port})` : ''}">${s.kind === 'pair' ? 'Pair' : 'Connect'} ${s.host}:${s.port}</button>`
-        ).join('') + `</div>`;
-    } else {
-      discEl.innerHTML = '';
-    }
-    const connected = st.adbConnected || st.lanWsConnected || st.lanUdpActive;
-    document.getElementById('connDot').className = 'dot' + (connected ? ' ok' : '');
-    document.getElementById('connTitle').textContent = connected ? (st.activeDevice?.model || 'Android Connected') : 'Not Connected';
-    const rtt = st.rttMs >= 0 ? ` · ${st.rttMs} ms` : '';
-    document.getElementById('connSub').textContent = `${st.transportMode}${rtt}`;
-    document.getElementById('devStatus').textContent = connected ? `Connected (${st.activeDevice?.serial || 'LAN'})` : st.lastMessage;
-    document.getElementById('devMeta').textContent = `LAN: ${(st.lanHosts||[]).join(', ')} · ADB: ${st.adbInstalled ? st.adbPath : 'Missing'}`;
-
-    const warns = [];
-    if (!lx.hyprlandAvailable) warns.push('Hyprland IPC not detected');
-    if (!lx.uinputAvailable) warns.push(lx.uinputMessage);
-    document.getElementById('sysWarn').textContent = warns.join(' · ');
-
-    document.getElementById('deckBadge').textContent = lx.deckCount || 0;
-    document.getElementById('notifBadge').textContent = lx.notificationCount || 0;
-
-    // Monitor section
-    const d = lx.display || {};
-    document.getElementById('monStatus').textContent = d.active
-      ? `${d.mode === 'extend' ? 'Extending' : 'Mirroring D' + (d.activeDisplayIndex||1)} (${d.width}x${d.height} @ ${d.fps}fps)`
-      : 'Idle';
-    document.getElementById('monStopBtn').style.display = d.active ? 'inline-block' : 'none';
-    document.getElementById('monErr').textContent = d.errorMessage || '';
-    const monBtns = document.getElementById('monButtons');
-    monBtns.innerHTML = `<button class="btn primary" onclick="post('/api/linux/display/start',{mode:'extend',width:1600,height:720,fps:60,bitrate:8000000})">Extend (Jync Display)</button>` +
-      (d.displays || []).map(m =>
-        `<button class="btn" onclick="post('/api/linux/display/start',{mode:'mirror',displayIndex:${m.index},fps:60,bitrate:8000000})">Mirror D${m.index} · ${m.name}</button>`
-      ).join('');
-
-    // Camera
-    const c = lx.camera || {};
-    document.getElementById('camStatus').textContent = c.active ? `Streaming (${c.lens} ${c.width}x${c.height})` : 'Idle';
-    document.getElementById('camDev').textContent = c.v4l2Device ? `Virtual camera: ${c.v4l2Device}` : 'No v4l2loopback device detected';
-    document.getElementById('camErr').textContent = c.errorMessage || '';
-
-    // Trackpad
-    trackpadEnabled = !!lx.trackpadEnabled;
-    document.getElementById('tpStatus').textContent = trackpadEnabled ? 'Enabled' : 'Paused';
-    document.getElementById('tpMeta').textContent = lx.uinputAvailable ? '/dev/uinput kernel device active' : lx.uinputMessage;
-  } catch (e) {}
-}
-
-async function loadDeckApps() {
-  const data = await fetch('/api/linux/deck/apps').then(r => r.json()).catch(() => ({}));
-  pinnedSet = new Set(data.pinned || []);
-  const grid = document.getElementById('deckGrid');
-  grid.innerHTML = (data.installed || []).slice(0, 60).map(app => {
-    const pinned = pinnedSet.has(app.id);
-    return `<div class="app-tile ${pinned ? 'pinned' : ''}" onclick="togglePin('${app.id.replace(/'/g, '')}')"><span>${app.name}</span></div>`;
-  }).join('');
-}
-
-async function togglePin(id) {
-  if (pinnedSet.has(id)) pinnedSet.delete(id); else pinnedSet.add(id);
-  await post('/api/linux/deck/pin', { pinned: Array.from(pinnedSet) });
-  loadDeckApps();
-}
-
-async function loadAndroidApps() {
-  const data = await fetch('/api/linux/android/apps').then(r => r.json()).catch(() => ({}));
-  const grid = document.getElementById('androidAppsGrid');
-  grid.innerHTML = (data.apps || []).map(a =>
-    `<div class="app-tile" onclick="launchAndroidApp('${a.packageName}')">${a.iconPngBase64 ? `<img src="data:image/png;base64,${a.iconPngBase64}"/>` : ''}<span>${a.label}</span></div>`
-  ).join('');
-}
-
-async function launchAndroidApp(pkg) {
-  await post('/api/apps/launch', { packageName: pkg });
-  connectScreenWS();
-}
-
-async function loadNotifs() {
-  const data = await fetch('/api/linux/notifications').then(r => r.json()).catch(() => ({}));
-  const el = document.getElementById('notifList');
-  const list = data.notifications || [];
-  if (!list.length) { el.innerHTML = '<div class="card">No active Android notifications.</div>'; return; }
-  el.innerHTML = list.map(n => `
-    <div class="card">
-      <div class="row between">
-        <div><strong>${n.appName || 'App'} · ${n.title || ''}</strong><div style="color:var(--muted);font-size:12px;margin-top:4px">${n.text || ''}</div></div>
-        <button class="btn danger" onclick="post('/api/linux/notifications/dismiss',{key:${JSON.stringify(n.key)}}).then(loadNotifs)">Dismiss</button>
-      </div>
-    </div>`).join('');
-}
-
-// Hardware-accelerated WebCodecs Android Screen Mirror viewer + direct mouse touch
 let screenWS = null;
 let decoder = null;
 function connectScreenWS() {
@@ -499,7 +1960,7 @@ function connectScreenWS() {
         ctx2d.drawImage(frame, 0, 0);
         frame.close();
       },
-      error: e => console.warn('VideoDecoder error', e)
+      error: e => console.warn('VideoDecoder error', e),
     });
     decoder.configure({ codec: 'avc1.42001f', optimizeForLatency: true });
   }
@@ -517,7 +1978,7 @@ function connectScreenWS() {
       decoder.decode(new EncodedVideoChunk({
         type: opcode === 3 ? 'key' : 'delta',
         timestamp: performance.now() * 1000,
-        data: annexB
+        data: annexB,
       }));
     } catch (_) {}
   };
@@ -528,17 +1989,95 @@ function connectScreenWS() {
     const normX = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     const normY = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
     fetch('/api/linux/android/input', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ opcode: 1, action, normX, normY })
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ opcode: 1, action, normX, normY }),
     });
   };
+  // Protocol: 0=DOWN, 1=MOVE, 2=UP
   canvas.onpointerdown = e => { dragging = true; sendTouch(0, e); };
-  canvas.onpointermove = e => { if (dragging) sendTouch(2, e); };
-  canvas.onpointerup = e => { dragging = false; sendTouch(1, e); };
+  canvas.onpointermove = e => { if (dragging) sendTouch(1, e); };
+  canvas.onpointerup   = e => { dragging = false; sendTouch(2, e); };
 }
 
+/* ================= CONTINUITY CAMERA ================= */
+async function toggleCamera() {
+  if (STATE.camActive) {
+    await post('/api/linux/camera/stop', {});
+  } else {
+    await post('/api/linux/camera/start', { lens: STATE.camLens });
+  }
+}
+
+async function toggleCameraLens() {
+  STATE.camLens = STATE.camLens === 'rear' ? 'front' : 'rear';
+  document.getElementById('camLensBtn').textContent = STATE.camLens === 'rear' ? 'Rear' : 'Front';
+  if (STATE.camActive) {
+    await post('/api/linux/camera/start', { lens: STATE.camLens });
+  }
+}
+
+/* ================= TRACKPAD SETTINGS ================= */
+function onSpeedPreview() {
+  const v = parseFloat(document.getElementById('tpSpeedRange').value || '1.4');
+  document.getElementById('tpSpeedVal').textContent = v.toFixed(1) + '×';
+}
+
+async function saveTrackpadSettings() {
+  const enabled = document.getElementById('tpEnableChk').checked;
+  const naturalScrolling = document.getElementById('tpNaturalChk').checked;
+  const speed = parseFloat(document.getElementById('tpSpeedRange').value || '1.4');
+  document.getElementById('tpSpeedVal').textContent = speed.toFixed(1) + '×';
+  await post('/api/linux/trackpad', { enabled, naturalScrolling, speed });
+}
+
+/* ================= NOTIFICATIONS ================= */
+async function toggleNotifSync() {
+  STATE.notifEnabled = !STATE.notifEnabled;
+  document.getElementById('notifSwitchTrack').className = 'switch-track' + (STATE.notifEnabled ? ' on' : '');
+  await post('/api/linux/notifications', { enabled: STATE.notifEnabled });
+}
+
+async function loadNotifs() {
+  const data = await fetch('/api/linux/notifications').then(r => r.json()).catch(() => ({}));
+  STATE.notifEnabled = data.enabled !== false;
+  document.getElementById('notifSwitchTrack').className = 'switch-track' + (STATE.notifEnabled ? ' on' : '');
+  const el = document.getElementById('notifList');
+  const list = data.notifications || [];
+  if (!list.length) {
+    el.innerHTML = `<div class="empty-state">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+      <strong>All caught up</strong>
+      <p style="font-size:13px">Incoming Android notifications will appear here and in your Omarchy desktop notifications.</p>
+    </div>`;
+    return;
+  }
+  el.innerHTML = list.map(n => `
+    <div class="card" style="margin-bottom:0">
+      <div class="row between" style="align-items:flex-start">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:13.5px;font-weight:700">${esc(n.appName || 'App')} · ${esc(n.title || '')}</div>
+          <div style="color:var(--muted);font-size:12.5px;margin-top:4px;line-height:1.45">${esc(n.text || '')}</div>
+          ${n.replyActionKey ? `<div class="row" style="margin-top:10px">
+            <input class="text-input" id="reply-${esc(n.key)}" placeholder="Reply inline…" style="flex:1;padding:6px 12px;font-size:12px" />
+            <button class="btn btn-cyan" style="padding:6px 12px;font-size:12px" onclick="sendNotifReply(${JSON.stringify(n.key)}, ${JSON.stringify(n.replyActionKey)})">Send</button>
+          </div>` : ''}
+        </div>
+        <button class="btn" style="padding:6px 12px;font-size:12px" onclick="post('/api/linux/notifications/dismiss',{key:${JSON.stringify(n.key)}}).then(loadNotifs)">Dismiss</button>
+      </div>
+    </div>`).join('');
+}
+
+async function sendNotifReply(key, replyActionKey) {
+  const inp = document.getElementById('reply-' + key);
+  const text = (inp?.value || '').trim();
+  if (!text) return;
+  await post('/api/linux/notifications/reply', { key, replyActionKey, text });
+  loadNotifs();
+}
+
+/* ================= UPDATER ================= */
 async function checkUpdates() {
-  const msg = document.getElementById('updMsg');
+  const msg = document.getElementById('updPopMsg');
   msg.style.color = 'var(--cyan)';
   msg.textContent = 'Checking GitHub Releases…';
   const u = await fetch('/api/update/check').then(r => r.json()).catch(() => null);
@@ -546,7 +2085,7 @@ async function checkUpdates() {
 }
 
 async function applyUpdate(target) {
-  const msg = document.getElementById('updMsg');
+  const msg = document.getElementById('updPopMsg');
   msg.style.color = 'var(--cyan)';
   msg.textContent = `Starting update (${target})…`;
   const u = await post('/api/update/apply', { target });
@@ -554,18 +2093,20 @@ async function applyUpdate(target) {
 }
 
 function renderUpdateStatus(u) {
-  const meta = document.getElementById('updMeta');
-  const msg = document.getElementById('updMsg');
-  const sideBtn = document.getElementById('sidebarUpdBtn');
+  if (!u) return;
+  STATE.update = u;
   const verBadge = document.getElementById('appVerBadge');
-  if (verBadge && u && u.currentVersion) {
-    verBadge.textContent = u.currentVersion.startsWith('v') || u.currentVersion === 'dev'
+  if (verBadge && u.currentVersion) {
+    verBadge.textContent = (u.currentVersion.startsWith('v') || u.currentVersion === 'dev')
       ? u.currentVersion : ('v' + u.currentVersion);
   }
-  if (!meta || !u) return;
-  const abi = u.androidAbi ? ` · Android ABI: ${u.androidAbi}` : '';
-  const lat = u.latestVersion ? ` → Latest: ${u.latestVersion}` : '';
-  meta.textContent = `Current: ${u.currentVersion || 'dev'}${lat}${abi}`;
+  const lat = u.latestVersion ? `  →  Latest: ${u.latestVersion}` : '';
+  const abiLine = u.androidAbi
+    ? `<br/>Android ABI: ${esc(u.androidAbi)}${u.androidAssetName ? ` (${esc(u.androidAssetName)})` : ''}`
+    : '';
+  document.getElementById('updPopMeta').innerHTML = `Current: ${esc(u.currentVersion || 'dev')}${esc(lat)}${abiLine}`;
+
+  const msg = document.getElementById('updPopMsg');
   if (u.error) {
     msg.style.color = '#fda4af';
     msg.textContent = u.error;
@@ -573,19 +2114,181 @@ function renderUpdateStatus(u) {
     msg.style.color = u.stage === 'done' ? 'var(--emerald)' : 'var(--cyan)';
     msg.textContent = u.message;
   }
+
   const busy = !!u.inProgress;
   ['updBothBtn', 'updDeskBtn', 'updAndBtn'].forEach(id => {
     const b = document.getElementById(id);
     if (b) b.disabled = busy;
   });
-  if (sideBtn) {
-    sideBtn.textContent = u.updateAvailable ? `Update Available (${u.latestVersion})` : (busy ? 'Updating…' : 'Check Updates');
-    sideBtn.className = u.updateAvailable ? 'btn primary' : 'btn';
+
+  const sideBtn = document.getElementById('sidebarUpdBtn');
+  const sideLabel = document.getElementById('sidebarUpdLabel');
+  if (u.updateAvailable && u.latestVersion) {
+    sideBtn.className = 'sidebar-update-btn available';
+    sideLabel.textContent = `Update (${u.latestVersion})`;
+  } else {
+    sideBtn.className = 'sidebar-update-btn';
+    sideLabel.textContent = busy ? 'Updating…' : 'Check Updates';
   }
 }
 
+/* ================= LIVE REFRESH & EVENTS WS ================= */
+async function refreshAll() {
+  try {
+    const [st, lx, devs] = await Promise.all([
+      fetch('/api/status').then(r => r.json()),
+      fetch('/api/linux/status').then(r => r.json()),
+      fetch('/api/devices').then(r => r.json()).catch(() => ({})),
+    ]);
+    STATE.status = st;
+    STATE.linux = lx;
+    STATE.devices = devs;
+
+    const connected = !!(st.adbConnected || st.lanWsConnected || st.lanUdpActive);
+    const prevConnected = STATE.connected;
+    STATE.connected = connected;
+    if (prevConnected !== connected) updateBackdrop();
+
+    const devName = st.activeDevice?.model || (connected ? 'Android' : 'Not Connected');
+    document.getElementById('connDot').className = 'dot' + (connected ? ' ok' : '');
+    document.getElementById('connTitle').textContent = devName;
+    document.getElementById('connRtt').textContent = (connected && st.rttMs >= 0) ? `${st.rttMs} ms` : '';
+    const modeLabel = st.transportMode === 'direct_lan'
+      ? 'Direct LAN UDP · jyncd'
+      : (st.transportMode === 'adb_tunnel' ? 'ADB Tunnel · jyncd' : 'Standby · jyncd');
+    document.getElementById('connSub').textContent = modeLabel;
+
+    // Devices stage
+    document.getElementById('devEyebrow').textContent = connected ? 'DEVICES · CONNECTED' : 'DEVICES · STANDBY';
+    document.getElementById('devHeadline').textContent = connected ? devName : 'Connect Android';
+    document.getElementById('devHeroStatus').textContent = connected
+      ? (st.transportMode === 'direct_lan' ? 'Direct LAN & ADB Tunnel Active' : 'Wireless ADB Tunnel Active')
+      : (st.lastMessage || 'Waiting for Android Companion…');
+    const rttChip = document.getElementById('devHeroRtt');
+    if (connected && st.rttMs >= 0) {
+      rttChip.style.display = 'inline-block';
+      rttChip.textContent = `${st.rttMs} ms`;
+    } else {
+      rttChip.style.display = 'none';
+    }
+    document.getElementById('devHeroDesc').textContent = connected
+      ? `Connected to ${st.activeDevice?.serial || 'Android'} over 6 multiplexed continuity channels.`
+      : `LAN ${(st.lanHosts || []).join(', ') || 'detecting…'} · Open Jync Companion on Android or click Pair Another.`;
+
+    document.getElementById('orbIcon').textContent = connected ? '✓' : '⚡';
+    document.getElementById('orbIcon').style.color = connected ? '#4ade80' : '#38bdf8';
+    document.getElementById('orbMain').textContent = connected ? 'Linked' : 'Pair';
+    document.getElementById('orbSub').textContent = connected ? 'Unlink' : 'Connect';
+    document.getElementById('devFooterLeft').textContent =
+      `LAN ${(st.lanHosts || ['127.0.0.1'])[0]}:${st.wsPort || 27186} · UDP :${st.udpPort || 27185}`;
+
+    // Discovered mDNS services
+    const svcs = (devs.services || []).filter(s => s.host && s.port);
+    const discHtml = svcs.map(s =>
+      `<button class="btn" style="padding:6px 12px;font-size:12px" onclick="document.getElementById('pairAddr').value='${esc(s.host)}:${s.port}';${s.kind === 'connect' ? `connectDevice('${esc(s.host)}',${s.port})` : 'openPairModal()'}">${s.kind === 'pair' ? 'Pair' : 'Connect'} ${esc(s.host)}:${s.port}</button>`
+    ).join('');
+    document.getElementById('heroDiscovered').innerHTML = connected ? '' : discHtml;
+    document.getElementById('modalDiscovered').innerHTML = svcs.length
+      ? `<div class="mono" style="font-size:11.5px;color:var(--muted);margin-bottom:8px">Discovered on LAN:</div><div class="row">${discHtml}</div>`
+      : '';
+
+    // System diagnostics banner
+    const warns = [];
+    if (!lx.hyprlandAvailable) warns.push('Hyprland IPC not detected');
+    if (!lx.uinputAvailable && lx.uinputMessage) warns.push(lx.uinputMessage);
+    const warnBanner = document.getElementById('sysWarnBanner');
+    if (warns.length) {
+      warnBanner.classList.add('visible');
+      document.getElementById('sysWarnText').textContent = warns.join(' · ');
+    } else {
+      warnBanner.classList.remove('visible');
+    }
+
+    // Sidebar badges
+    const deckCnt = lx.deckCount || 0;
+    const deckBadge = document.getElementById('deckBadge');
+    deckBadge.textContent = deckCnt;
+    deckBadge.className = 'count-badge' + (deckCnt ? '' : ' empty');
+
+    const notifCnt = lx.notificationCount || 0;
+    const notifBadge = document.getElementById('notifBadge');
+    notifBadge.textContent = notifCnt;
+    notifBadge.className = 'count-badge' + (notifCnt ? '' : ' empty');
+
+    // Monitor section
+    renderMonitorSection(lx.display || {}, lx.displayLayout || []);
+
+    // Camera section
+    const cam = lx.camera || {};
+    STATE.camActive = !!cam.active;
+    document.getElementById('camDevPill').textContent = cam.v4l2Device ? `v4l2: ${cam.v4l2Device}` : 'No v4l2loopback';
+    document.getElementById('camStatusTitle').textContent = cam.active
+      ? `Streaming Live (${cam.lens || STATE.camLens} · ${cam.width || 1280}×${cam.height || 720})`
+      : 'Camera Standby';
+    document.getElementById('camStartStopBtn').textContent = cam.active ? '■ Stop' : '▶ Start';
+    document.getElementById('camErr').textContent = cam.errorMessage || '';
+
+    // Trackpad section
+    const tp = lx.trackpad || { enabled: lx.trackpadEnabled, naturalScrolling: true, speed: 1.4 };
+    if (document.activeElement !== document.getElementById('tpSpeedRange')) {
+      document.getElementById('tpEnableChk').checked = !!tp.enabled;
+      document.getElementById('tpNaturalChk').checked = tp.naturalScrolling !== false;
+      const spd = Number(tp.speed || 1.4);
+      document.getElementById('tpSpeedRange').value = spd.toFixed(1);
+      document.getElementById('tpSpeedVal').textContent = spd.toFixed(1) + '×';
+    }
+    const tpPill = document.getElementById('tpUinputPill');
+    const tpWarn = document.getElementById('tpWarnBanner');
+    if (lx.uinputAvailable) {
+      tpPill.className = 'status-pill ok';
+      tpPill.textContent = '✓ /dev/uinput Active';
+      tpWarn.classList.remove('visible');
+    } else {
+      tpPill.className = 'status-pill warn';
+      tpPill.textContent = '⚠ /dev/uinput Locked (Retry)';
+      tpWarn.classList.add('visible');
+      document.getElementById('tpWarnText').textContent = lx.uinputMessage || '/dev/uinput unavailable';
+    }
+  } catch (_) {}
+}
+
+// Live preview thumbnail refresh when Monitor tab is visible and streaming
+setInterval(() => {
+  if (STATE.tab === 'monitor' && STATE.linux?.display?.active && !STATE.draggingMonitor) {
+    const img = document.getElementById('liveMonPreviewImg');
+    if (img) {
+      const next = new Image();
+      const url = `/api/linux/display/preview.jpg?t=${Date.now()}`;
+      next.onload = () => { img.src = url; img.style.display = 'block'; };
+      next.src = url;
+    }
+  }
+}, 450);
+
+// Subscribe to /ws/events for instant state updates
+function connectEventsWS() {
+  try {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/events`);
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.event === 'status') refreshAll();
+        if (msg.event === 'deck_state' && STATE.tab === 'deck') loadDeckApps();
+      } catch (_) {}
+    };
+    ws.onclose = () => setTimeout(connectEventsWS, 3000);
+  } catch (_) {}
+}
+
+window.addEventListener('resize', () => {
+  if (STATE.tab === 'monitor') renderMonitorCanvas(true);
+});
+
+updateBackdrop();
 refreshAll();
 checkUpdates();
+connectEventsWS();
 setInterval(() => {
   refreshAll();
   fetch('/api/update/status').then(r => r.json()).then(renderUpdateStatus).catch(() => {});
