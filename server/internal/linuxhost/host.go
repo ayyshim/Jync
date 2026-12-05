@@ -192,6 +192,7 @@ func (h *Host) RegisterRoutes(mux *http.ServeMux) {
 	}
 
 	mux.HandleFunc("/ws/screen", h.handleScreenWS)
+	mux.HandleFunc("/ws/camera", h.handleCameraWS)
 	mux.HandleFunc("/api/linux/status", h.handleLinuxStatus)
 	mux.HandleFunc("/api/linux/display/start", h.handleDisplayStart)
 	mux.HandleFunc("/api/linux/display/stop", h.handleDisplayStop)
@@ -207,6 +208,7 @@ func (h *Host) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/linux/notifications/reply", h.handleNotifReply)
 	mux.HandleFunc("/api/linux/camera/start", h.handleCameraStart)
 	mux.HandleFunc("/api/linux/camera/stop", h.handleCameraStop)
+	mux.HandleFunc("/api/linux/camera/control", h.handleCameraControl)
 	mux.HandleFunc("/api/linux/android/apps", h.handleAndroidApps)
 	mux.HandleFunc("/api/linux/android/input", h.handleAndroidInput)
 }
@@ -435,6 +437,28 @@ func (h *Host) handleCameraStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	writeJSON(w, map[string]any{"ok": true, "camera": h.Camera.State()})
+}
+
+func (h *Host) handleCameraWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := ws.Upgrade(w, r)
+	if err != nil {
+		return
+	}
+	h.Camera.ServeWS(conn)
+}
+
+func (h *Host) handleCameraControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Lens  *string `json:"lens"`
+		Torch *bool   `json:"torch"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	h.Camera.Control(body.Lens, body.Torch)
 	writeJSON(w, map[string]any{"ok": true, "camera": h.Camera.State()})
 }
 
