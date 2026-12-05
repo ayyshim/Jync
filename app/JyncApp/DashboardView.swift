@@ -799,6 +799,68 @@ private struct DevicesStageView: View {
                             .foregroundColor(.white.opacity(0.60))
                             .multilineTextAlignment(.center)
                     }
+
+                    if !adb.knownDevices.isEmpty {
+                        Divider().background(Color.white.opacity(0.10)).padding(.top, 4)
+                        Text("Remembered Devices")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.55))
+                        VStack(spacing: 6) {
+                            ForEach(adb.knownDevices.prefix(4)) { known in
+                                HStack(spacing: 6) {
+                                    Button {
+                                        Task {
+                                            do {
+                                                try await adb.connectKnownDevice(known)
+                                                forcePairSheet = false
+                                            } catch {
+                                                feedbackText = error.localizedDescription
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "clock.arrow.circlepath")
+                                                .font(.system(size: 10))
+                                                .foregroundColor(.cyan.opacity(0.85))
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(known.displayName)
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .lineLimit(1)
+                                                if let host = known.lastHost, !host.isEmpty {
+                                                    Text(known.lastPort != nil && known.lastPort! > 0 ? "\(host):\(known.lastPort!)" : host)
+                                                        .font(.system(size: 9.5).monospaced())
+                                                        .foregroundColor(.white.opacity(0.50))
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            Spacer()
+                                            Text("Link")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundColor(.cyan)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.white.opacity(0.07))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        Task { await adb.forgetKnownDevice(serial: known.serial) }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundColor(.white.opacity(0.55))
+                                            .frame(width: 22, height: 22)
+                                            .background(Color.white.opacity(0.06))
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Forget \(known.displayName)")
+                                }
+                            }
+                        }
+                    }
                 }
                 .frame(maxWidth: 230)
 

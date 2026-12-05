@@ -53,11 +53,23 @@ public struct BackendDiscoveredService: Codable, Equatable, Sendable {
     }
 }
 
+public struct BackendKnownDevice: Codable, Equatable, Identifiable, Hashable, Sendable {
+    public var id: String { serial }
+    public let serial: String
+    public let model: String?
+    public let displayName: String
+    public let lastHost: String?
+    public let lastPort: Int?
+    public let lastSeenMs: Int64
+    public let transportMode: String?
+}
+
 public struct BackendDevicesResponse: Codable, Sendable {
     public let adbInstalled: Bool
     public let adbPath: String?
     public let devices: [BackendDevice]
     public let services: [BackendDiscoveredService]
+    public let knownDevices: [BackendKnownDevice]?
 }
 
 /// Supervises the local Go `jyncd` daemon (`http://127.0.0.1:27186`, Direct LAN UDP `:27185`)
@@ -188,6 +200,15 @@ public final class JyncBackendClient: ObservableObject {
 
     public func disconnect() async {
         _ = try? await postJSON("api/adb/disconnect", body: [:])
+    }
+
+    public func forgetKnownDevice(serial: String) async -> [BackendKnownDevice]? {
+        guard let (data, resp) = try? await postJSON("api/devices/forget", body: ["serial": serial]),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            return nil
+        }
+        struct ForgetResp: Codable { let knownDevices: [BackendKnownDevice]? }
+        return (try? JSONDecoder().decode(ForgetResp.self, from: data))?.knownDevices
     }
 
     public func launchApp(packageName: String) async {

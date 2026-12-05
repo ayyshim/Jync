@@ -119,6 +119,7 @@ public final class JyncCoordinator: ObservableObject {
     private func sendHello() {
         let hello = HelloMessage(
             deviceName: Host.current().localizedName ?? "Mac",
+            os: "macos",
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString
         )
         multiplexer.sendJSON(hello, channel: .control, type: ControlOpcode.hello.rawValue)

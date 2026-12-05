@@ -29,6 +29,7 @@ public struct JyncUpdateStatus: Codable, Equatable, Sendable {
 public final class ADBConnectionManager: ObservableObject {
     @Published public private(set) var discoveredServices: [ADBDiscoveredService] = []
     @Published public private(set) var devices: [ADBDevice] = []
+    @Published public private(set) var knownDevices: [BackendKnownDevice] = []
     @Published public private(set) var activeDevice: ADBDevice?
     @Published public private(set) var muxState: MultiplexerState = .disconnected
     @Published public private(set) var lastLogMessage: String = "Idle"
@@ -181,6 +182,9 @@ public final class ADBConnectionManager: ObservableObject {
                 let res = try await backend.fetchDevices()
                 self.devices = res.devices.map { $0.toADBDevice() }
                 self.adbMdnsServices = res.services.map { $0.toADBService() }
+                if let known = res.knownDevices {
+                    self.knownDevices = known
+                }
                 self.mergeDiscoveredServices()
                 await pollBackendStatusOnce()
                 if autoConnect && autoConnectEnabled && muxState != .connected {
@@ -219,6 +223,29 @@ public final class ADBConnectionManager: ObservableObject {
         } catch {
             self.lastLogMessage = error.localizedDescription
         }
+    }
+
+    public func forgetKnownDevice(serial: String) async {
+        if isBackendRunning, let updated = await backend.forgetKnownDevice(serial: serial) {
+            self.knownDevices = updated
+        } else {
+            self.knownDevices.removeAll { $0.serial == serial }
+        }
+    }
+
+    public func connectKnownDevice(_ known: BackendKnownDevice) async throws {
+        autoConnectEnabled = true
+        if let host = known.lastHost, !host.isEmpty, let port = known.lastPort, port > 0 {
+            try await connectAndEstablishTunnel(host: host, port: port)
+            return
+        }
+        if isBackendRunning {
+            try await backend.connect(serial: known.serial)
+            await pollBackendStatusOnce()
+            return
+        }
+        let dev = ADBDevice(serial: known.serial, state: "device", model: known.model)
+        try await establishTunnel(for: dev)
     }
 
     public func pair(host: String, port: Int, code: String) async throws -> String {

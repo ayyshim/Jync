@@ -61,6 +61,7 @@ public enum InputOpcode: UInt8, Sendable {
 public struct HelloMessage: Codable, Equatable, Sendable {
     public let protocolVersion: Int
     public let deviceName: String
+    public let os: String?
     public let osVersion: String
     public let screenWidth: Int
     public let screenHeight: Int
@@ -68,12 +69,14 @@ public struct HelloMessage: Codable, Equatable, Sendable {
     public init(
         protocolVersion: Int = 1,
         deviceName: String,
+        os: String? = "macos",
         osVersion: String,
         screenWidth: Int = 0,
         screenHeight: Int = 0
     ) {
         self.protocolVersion = protocolVersion
         self.deviceName = deviceName
+        self.os = os
         self.osVersion = osVersion
         self.screenWidth = screenWidth
         self.screenHeight = screenHeight
