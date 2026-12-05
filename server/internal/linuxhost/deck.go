@@ -372,8 +372,11 @@ func (d *DeckManager) launchDesktopApp(id string) {
 	app, ok := d.desktopApps[id]
 	d.mu.RUnlock()
 
+	env := d.hypr.CommandEnv()
 	if p, err := exec.LookPath("gtk-launch"); err == nil {
-		if exec.Command(p, id+".desktop").Start() == nil {
+		cmd := exec.Command(p, id+".desktop")
+		cmd.Env = env
+		if cmd.Start() == nil {
 			return
 		}
 	}
@@ -388,11 +391,15 @@ func (d *DeckManager) launchDesktopApp(id string) {
 			args = append(args, part)
 		}
 		if len(args) > 0 {
-			_ = exec.Command(args[0], args[1:]...).Start()
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Env = env
+			_ = cmd.Start()
 			return
 		}
 	}
-	_ = exec.Command(id).Start()
+	cmd := exec.Command(id)
+	cmd.Env = env
+	_ = cmd.Start()
 }
 
 func (d *DeckManager) matchDesktopID(className string, apps map[string]DesktopApp) string {
@@ -414,6 +421,8 @@ func (d *DeckManager) scanDesktopApps() {
 	dirs := []string{
 		"/usr/share/applications",
 		"/usr/local/share/applications",
+		"/var/lib/flatpak/exports/share/applications",
+		filepath.Join(home, ".local", "share", "flatpak", "exports", "share", "applications"),
 		filepath.Join(home, ".local", "share", "applications"),
 	}
 	found := make(map[string]DesktopApp)

@@ -870,7 +870,7 @@
   .cam-viewport {
     position: relative;
     flex: 1;
-    min-height: 330px;
+    min-height: 350px;
     background: #0a0c14;
     border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 20px;
@@ -882,6 +882,24 @@
     text-align: center;
     overflow: hidden;
   }
+  #cameraCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: none;
+    background: #05060b;
+    z-index: 1;
+  }
+  #cameraCanvas.active { display: block; }
+  .cam-standby {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
   .cam-icon-big {
     width: 56px;
     height: 56px;
@@ -891,6 +909,7 @@
   }
   .cam-dock {
     position: absolute;
+    z-index: 5;
     bottom: 20px;
     left: 50%;
     transform: translateX(-50%);
@@ -1342,14 +1361,19 @@
     </div>
 
     <div class="cam-viewport">
-      <svg class="cam-icon-big" viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="6" width="14" height="12" rx="2.8"/><path d="M16 10l6-3.2v10.4L16 14z"/></svg>
-      <strong id="camStatusTitle" style="font-size:17px">Camera Standby</strong>
-      <p class="sub" id="camStatusSub" style="max-width:440px;margin-top:6px">Tap Start below to stream hardware H.264 video from your Android into a Linux v4l2loopback webcam.</p>
-      <div class="mon-err" id="camErr"></div>
+      <canvas id="cameraCanvas" width="1280" height="720"></canvas>
+      <div class="cam-standby" id="camStandbyOverlay">
+        <svg class="cam-icon-big" viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="6" width="14" height="12" rx="2.8"/><path d="M16 10l6-3.2v10.4L16 14z"/></svg>
+        <strong id="camStatusTitle" style="font-size:17px">Camera Standby</strong>
+        <p class="sub" id="camStatusSub" style="max-width:440px;margin-top:6px">Tap Start below to stream hardware H.264 video from your Android live into Control Center (and v4l2loopback if loaded).</p>
+        <div class="mon-err" id="camErr"></div>
+      </div>
 
       <div class="cam-dock">
         <button class="btn btn-rose" id="camStartStopBtn" onclick="toggleCamera()">▶ Start</button>
         <button class="btn" id="camLensBtn" onclick="toggleCameraLens()">Rear</button>
+        <button class="btn" id="camRotBtn" onclick="rotateCameraPreview()">90°</button>
+        <button class="btn" id="camTorchBtn" onclick="toggleCameraTorch()">Torch</button>
       </div>
     </div>
 
@@ -1502,6 +1526,8 @@ const STATE = {
   pinnedSet: new Set(),
   camLens: 'rear',
   camActive: false,
+  camTorch: false,
+  camRotateDeg: 0,
   notifEnabled: true,
   draggingMonitor: null,
   lastLayoutSig: '',
@@ -1668,7 +1694,8 @@ function renderMonitorSection(d, layout) {
       ? `Extending as Jync Display (${d.width}×${d.height})`
       : `Mirroring Display D${mirrorIdx} (${d.width}×${d.height})`;
     document.getElementById('monStatusText').textContent = label;
-    document.getElementById('monResText').textContent = `${(d.width||0).toLocaleString()}×${(d.height||0).toLocaleString()} · ${d.fps||60}fps`;
+    const framesTag = d.framesSent > 0 ? ` · ${d.framesSent}f` : '';
+    document.getElementById('monResText').textContent = `${(d.width||0).toLocaleString()}×${(d.height||0).toLocaleString()} · ${d.fps||60}fps${framesTag}`;
     document.getElementById('monArrangeTag').textContent = isExtend ? 'EXTEND · Jync' : `MIRROR · D${mirrorIdx}`;
   } else {
     document.getElementById('monStatusText').textContent = 'Monitor Standby';
@@ -1704,6 +1731,13 @@ function renderMonitorSection(d, layout) {
   }
 }
 
+function monitorLogicalW(m) {
+  return m.logicalWidth || Math.round((m.width || 1920) / (m.scale || 1));
+}
+function monitorLogicalH(m) {
+  return m.logicalHeight || Math.round((m.height || 1080) / (m.scale || 1));
+}
+
 function renderMonitorCanvas(force) {
   const canvas = document.getElementById('arrangeCanvas');
   if (!canvas) return;
@@ -1721,10 +1755,12 @@ function renderMonitorCanvas(force) {
   const ch = canvas.clientHeight || 235;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   layout.forEach(m => {
+    const lw = monitorLogicalW(m);
+    const lh = monitorLogicalH(m);
     minX = Math.min(minX, m.x);
     minY = Math.min(minY, m.y);
-    maxX = Math.max(maxX, m.x + m.width);
-    maxY = Math.max(maxY, m.y + m.height);
+    maxX = Math.max(maxX, m.x + lw);
+    maxY = Math.max(maxY, m.y + lh);
   });
   const totalW = Math.max(1, maxX - minX);
   const totalH = Math.max(1, maxY - minY);
@@ -1735,12 +1771,14 @@ function renderMonitorCanvas(force) {
 
   canvas.innerHTML = '';
   layout.forEach(m => {
+    const lw = monitorLogicalW(m);
+    const lh = monitorLogicalH(m);
     const el = document.createElement('div');
     el.className = 'mon-tile' + (m.isStreaming ? ' streaming' : '');
     const left = offsetX + (m.x - minX) * scale;
     const top = offsetY + (m.y - minY) * scale;
-    const w = Math.max(54, m.width * scale);
-    const h = Math.max(36, m.height * scale);
+    const w = Math.max(54, lw * scale);
+    const h = Math.max(36, lh * scale);
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     el.style.width = `${w}px`;
@@ -1782,6 +1820,7 @@ function renderMonitorCanvas(force) {
       const onUp = async up => {
         el.removeEventListener('pointermove', onMove);
         el.removeEventListener('pointerup', onUp);
+        el.removeEventListener('pointercancel', onUp);
         el.classList.remove('dragging');
         STATE.draggingMonitor = null;
 
@@ -1795,16 +1834,18 @@ function renderMonitorCanvas(force) {
         let newX = Math.round(m.x + dxPx);
         let newY = Math.round(m.y + dyPx);
 
-        // Magnetic edge snapping to neighboring monitors (within 110px)
-        const snap = 110;
+        // Magnetic edge snapping in Hyprland logical pixel space (within 120px)
+        const snap = 120;
         for (const other of layout) {
           if (other.name === m.name) continue;
-          if (Math.abs(newX - (other.x + other.width)) < snap) newX = other.x + other.width;
-          else if (Math.abs((newX + m.width) - other.x) < snap) newX = other.x - m.width;
+          const olw = monitorLogicalW(other);
+          const olh = monitorLogicalH(other);
+          if (Math.abs(newX - (other.x + olw)) < snap) newX = other.x + olw;
+          else if (Math.abs((newX + lw) - other.x) < snap) newX = other.x - lw;
           else if (Math.abs(newX - other.x) < snap) newX = other.x;
 
-          if (Math.abs(newY - (other.y + other.height)) < snap) newY = other.y + other.height;
-          else if (Math.abs((newY + m.height) - other.y) < snap) newY = other.y - m.height;
+          if (Math.abs(newY - (other.y + olh)) < snap) newY = other.y + olh;
+          else if (Math.abs((newY + lh) - other.y) < snap) newY = other.y - lh;
           else if (Math.abs(newY - other.y) < snap) newY = other.y;
         }
 
@@ -1817,11 +1858,27 @@ function renderMonitorCanvas(force) {
           x: item.name === m.name ? newX : item.x,
           y: item.name === m.name ? newY : item.y,
         }));
-        await post('/api/linux/display/arrange', { monitors: updates });
+
+        // Optimistically show snapped position right away
+        STATE.linux.displayLayout = layout.map(item =>
+          item.name === m.name ? { ...item, x: newX, y: newY } : item
+        );
+        renderMonitorCanvas(true);
+
+        const res = await post('/api/linux/display/arrange', { monitors: updates });
+        const errEl = document.getElementById('monErr');
+        if (res && res.ok === false) {
+          errEl.textContent = res.error || 'Failed to apply monitor arrangement';
+        } else if (res && Array.isArray(res.displayLayout)) {
+          errEl.textContent = '';
+          STATE.linux.displayLayout = res.displayLayout;
+          renderMonitorCanvas(true);
+        }
       };
 
       el.addEventListener('pointermove', onMove);
       el.addEventListener('pointerup', onUp);
+      el.addEventListener('pointercancel', onUp);
     });
 
     canvas.appendChild(el);
@@ -1884,14 +1941,20 @@ function renderDeckList() {
           <div class="deck-id">${esc(app.id)}</div>
         </div>
       </div>
-      <button class="btn ${pinned ? 'btn-yellow' : ''}" style="min-width:96px;justify-content:center" onclick="togglePin(${JSON.stringify(app.id)})">
+      <button class="btn ${pinned ? 'btn-yellow' : ''}" style="min-width:96px;justify-content:center" data-pin-id="${esc(app.id)}">
         ${pinned ? 'In Deck ✓' : '+ Add'}
       </button>
     </div>`;
   }).join('');
 }
 
+document.getElementById('deckList').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-pin-id]');
+  if (btn) togglePin(btn.dataset.pinId);
+});
+
 async function togglePin(id) {
+  if (!id) return;
   if (STATE.pinnedSet.has(id)) STATE.pinnedSet.delete(id); else STATE.pinnedSet.add(id);
   renderDeckList();
   await post('/api/linux/deck/pin', { pinned: Array.from(STATE.pinnedSet) });
@@ -1916,13 +1979,18 @@ function renderAndroidApps() {
     return;
   }
   grid.innerHTML = list.map(a => `
-    <div class="android-app-card" onclick="launchAndroidApp(${JSON.stringify(a.packageName)})">
+    <div class="android-app-card" data-pkg="${esc(a.packageName)}">
       ${a.iconPngBase64
         ? `<img src="data:image/png;base64,${a.iconPngBase64}" />`
         : `<div class="app-monogram">${esc((a.label||'?').charAt(0).toUpperCase())}</div>`}
       <span>${esc(a.label)}</span>
     </div>`).join('');
 }
+
+document.getElementById('androidAppsGrid').addEventListener('click', ev => {
+  const card = ev.target.closest('.android-app-card[data-pkg]');
+  if (card) launchAndroidApp(card.dataset.pkg);
+});
 
 async function launchAndroidApp(pkg) {
   await post('/api/apps/launch', { packageName: pkg });
@@ -1937,51 +2005,124 @@ async function startPhoneMirror() {
 
 function closePhoneMirror() {
   document.getElementById('mirrorPanel').classList.remove('open');
-  if (screenWS) { screenWS.close(); screenWS = null; }
+  if (screenPlayer) { screenPlayer.close(); screenPlayer = null; }
 }
 
 function androidNav(action) {
   post('/api/linux/android/input', { opcode: 5, action });
 }
 
-let screenWS = null;
-let decoder = null;
-function connectScreenWS() {
-  if (screenWS) return;
-  const canvas = document.getElementById('mirrorCanvas');
+/* Shared low-latency Annex-B H.264 WebCodecs stream player (used by both Screen Mirror and Continuity Camera) */
+function createAnnexBPlayer(wsPath, canvas, getRotationDeg, onFirstFrame) {
+  let ws = null;
+  let dec = null;
+  let spsPps = null;
+  let waitingKey = true;
+  let codecStr = 'avc1.42e01f';
+  let gotFrame = false;
   const ctx2d = canvas.getContext('2d');
-  if ('VideoDecoder' in window) {
-    decoder = new VideoDecoder({
-      output: frame => {
-        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-          canvas.width = frame.displayWidth;
-          canvas.height = frame.displayHeight;
-        }
-        ctx2d.drawImage(frame, 0, 0);
-        frame.close();
-      },
-      error: e => console.warn('VideoDecoder error', e),
-    });
-    decoder.configure({ codec: 'avc1.42001f', optimizeForLatency: true });
-  }
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  screenWS = new WebSocket(`${proto}//${location.host}/ws/screen`);
-  screenWS.binaryType = 'arraybuffer';
-  screenWS.onclose = () => { screenWS = null; };
-  screenWS.onmessage = ev => {
-    const bytes = new Uint8Array(ev.data);
-    if (bytes.length <= 20 || !decoder) return;
-    const opcode = bytes[3];
-    if (opcode !== 3 && opcode !== 4) return;
-    const annexB = bytes.slice(20);
-    try {
-      decoder.decode(new EncodedVideoChunk({
-        type: opcode === 3 ? 'key' : 'delta',
-        timestamp: performance.now() * 1000,
-        data: annexB,
-      }));
-    } catch (_) {}
+
+  const extractCodecFromSps = cfg => {
+    for (let i = 0; i + 7 < cfg.length; i++) {
+      if (cfg[i] === 0 && cfg[i+1] === 0 && cfg[i+2] === 0 && cfg[i+3] === 1 && (cfg[i+4] & 0x1F) === 7) {
+        const hex = n => n.toString(16).padStart(2, '0');
+        return `avc1.${hex(cfg[i+5])}${hex(cfg[i+6])}${hex(cfg[i+7])}`;
+      }
+    }
+    return 'avc1.42e01f';
   };
+
+  const ensureDecoder = () => {
+    if (dec || !('VideoDecoder' in window)) return;
+    dec = new VideoDecoder({
+      output: frame => {
+        const rot = ((getRotationDeg ? getRotationDeg() : 0) % 360 + 360) % 360;
+        const swap = (rot === 90 || rot === 270);
+        const tw = swap ? frame.displayHeight : frame.displayWidth;
+        const th = swap ? frame.displayWidth : frame.displayHeight;
+        if (canvas.width !== tw || canvas.height !== th) {
+          canvas.width = tw;
+          canvas.height = th;
+        }
+        ctx2d.save();
+        ctx2d.clearRect(0, 0, tw, th);
+        ctx2d.translate(tw / 2, th / 2);
+        ctx2d.rotate((rot * Math.PI) / 180);
+        ctx2d.drawImage(frame, -frame.displayWidth / 2, -frame.displayHeight / 2);
+        ctx2d.restore();
+        frame.close();
+        if (!gotFrame) {
+          gotFrame = true;
+          if (onFirstFrame) onFirstFrame();
+        }
+      },
+      error: e => {
+        console.warn('WebCodecs decoder reset:', e);
+        dec = null;
+        waitingKey = true;
+      },
+    });
+    dec.configure({ codec: codecStr, optimizeForLatency: true });
+  };
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}${wsPath}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = ev => {
+    const bytes = new Uint8Array(ev.data);
+    if (bytes.length <= 12) return;
+    const opcode = bytes[3];
+    if (opcode === 1) {
+      // CONFIG_H264: raw Annex-B SPS/PPS (no 8-byte PTS prefix)
+      spsPps = bytes.slice(12);
+      const nextCodec = extractCodecFromSps(spsPps);
+      if (nextCodec !== codecStr || !dec) {
+        codecStr = nextCodec;
+        if (dec) { try { dec.close(); } catch (_) {} dec = null; }
+        waitingKey = true;
+      }
+      ensureDecoder();
+      return;
+    }
+    if (opcode !== 3 && opcode !== 4) return;
+    if (bytes.length <= 20) return;
+    const isKey = (opcode === 3);
+    if (waitingKey && !isKey) return;
+    ensureDecoder();
+    if (!dec || dec.state !== 'configured') return;
+
+    let payload = bytes.slice(20);
+    if (isKey && spsPps && spsPps.length > 0) {
+      const merged = new Uint8Array(spsPps.length + payload.length);
+      merged.set(spsPps, 0);
+      merged.set(payload, spsPps.length);
+      payload = merged;
+    }
+    waitingKey = false;
+    try {
+      dec.decode(new EncodedVideoChunk({
+        type: isKey ? 'key' : 'delta',
+        timestamp: Math.round(performance.now() * 1000),
+        data: payload,
+      }));
+    } catch (_) {
+      waitingKey = true;
+    }
+  };
+
+  return {
+    close() {
+      if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+      if (dec) { try { dec.close(); } catch (_) {} dec = null; }
+    }
+  };
+}
+
+let screenPlayer = null;
+function connectScreenWS() {
+  if (screenPlayer) return;
+  const canvas = document.getElementById('mirrorCanvas');
+  screenPlayer = createAnnexBPlayer('/ws/screen', canvas, () => 0, null);
 
   let dragging = false;
   const sendTouch = (action, e) => {
@@ -1993,17 +2134,35 @@ function connectScreenWS() {
       body: JSON.stringify({ opcode: 1, action, normX, normY }),
     });
   };
-  // Protocol: 0=DOWN, 1=MOVE, 2=UP
   canvas.onpointerdown = e => { dragging = true; sendTouch(0, e); };
   canvas.onpointermove = e => { if (dragging) sendTouch(1, e); };
   canvas.onpointerup   = e => { dragging = false; sendTouch(2, e); };
 }
 
 /* ================= CONTINUITY CAMERA ================= */
+let cameraPlayer = null;
+
+function ensureCameraStream() {
+  if (cameraPlayer) return;
+  const canvas = document.getElementById('cameraCanvas');
+  cameraPlayer = createAnnexBPlayer('/ws/camera', canvas, () => STATE.camRotateDeg, () => {
+    canvas.classList.add('active');
+    document.getElementById('camStandbyOverlay').style.display = 'none';
+  });
+}
+
+function stopCameraPreview() {
+  if (cameraPlayer) { cameraPlayer.close(); cameraPlayer = null; }
+  document.getElementById('cameraCanvas').classList.remove('active');
+  document.getElementById('camStandbyOverlay').style.display = 'flex';
+}
+
 async function toggleCamera() {
   if (STATE.camActive) {
+    stopCameraPreview();
     await post('/api/linux/camera/stop', {});
   } else {
+    ensureCameraStream();
     await post('/api/linux/camera/start', { lens: STATE.camLens });
   }
 }
@@ -2012,7 +2171,20 @@ async function toggleCameraLens() {
   STATE.camLens = STATE.camLens === 'rear' ? 'front' : 'rear';
   document.getElementById('camLensBtn').textContent = STATE.camLens === 'rear' ? 'Rear' : 'Front';
   if (STATE.camActive) {
-    await post('/api/linux/camera/start', { lens: STATE.camLens });
+    await post('/api/linux/camera/control', { lens: STATE.camLens });
+  }
+}
+
+function rotateCameraPreview() {
+  STATE.camRotateDeg = (STATE.camRotateDeg + 90) % 360;
+  document.getElementById('camRotBtn').textContent = `${STATE.camRotateDeg}°`;
+}
+
+async function toggleCameraTorch() {
+  STATE.camTorch = !STATE.camTorch;
+  document.getElementById('camTorchBtn').className = STATE.camTorch ? 'btn btn-yellow' : 'btn';
+  if (STATE.camActive) {
+    await post('/api/linux/camera/control', { torch: STATE.camTorch });
   }
 }
 
@@ -2051,29 +2223,42 @@ async function loadNotifs() {
     </div>`;
     return;
   }
-  el.innerHTML = list.map(n => `
+  el.innerHTML = list.map((n, idx) => `
     <div class="card" style="margin-bottom:0">
       <div class="row between" style="align-items:flex-start">
         <div style="flex:1;min-width:0">
           <div style="font-size:13.5px;font-weight:700">${esc(n.appName || 'App')} · ${esc(n.title || '')}</div>
           <div style="color:var(--muted);font-size:12.5px;margin-top:4px;line-height:1.45">${esc(n.text || '')}</div>
           ${n.replyActionKey ? `<div class="row" style="margin-top:10px">
-            <input class="text-input" id="reply-${esc(n.key)}" placeholder="Reply inline…" style="flex:1;padding:6px 12px;font-size:12px" />
-            <button class="btn btn-cyan" style="padding:6px 12px;font-size:12px" onclick="sendNotifReply(${JSON.stringify(n.key)}, ${JSON.stringify(n.replyActionKey)})">Send</button>
+            <input class="text-input" data-reply-input="${idx}" placeholder="Reply inline…" style="flex:1;padding:6px 12px;font-size:12px" />
+            <button class="btn btn-cyan" style="padding:6px 12px;font-size:12px" data-notif-reply="${esc(n.key)}" data-reply-action="${esc(n.replyActionKey)}" data-reply-idx="${idx}">Send</button>
           </div>` : ''}
         </div>
-        <button class="btn" style="padding:6px 12px;font-size:12px" onclick="post('/api/linux/notifications/dismiss',{key:${JSON.stringify(n.key)}}).then(loadNotifs)">Dismiss</button>
+        <button class="btn" style="padding:6px 12px;font-size:12px" data-notif-dismiss="${esc(n.key)}">Dismiss</button>
       </div>
     </div>`).join('');
 }
 
-async function sendNotifReply(key, replyActionKey) {
-  const inp = document.getElementById('reply-' + key);
-  const text = (inp?.value || '').trim();
-  if (!text) return;
-  await post('/api/linux/notifications/reply', { key, replyActionKey, text });
-  loadNotifs();
-}
+document.getElementById('notifList').addEventListener('click', async ev => {
+  const dismissBtn = ev.target.closest('button[data-notif-dismiss]');
+  if (dismissBtn) {
+    await post('/api/linux/notifications/dismiss', { key: dismissBtn.dataset.notifDismiss });
+    loadNotifs();
+    return;
+  }
+  const replyBtn = ev.target.closest('button[data-notif-reply]');
+  if (replyBtn) {
+    const inp = document.querySelector(`input[data-reply-input="${replyBtn.dataset.replyIdx}"]`);
+    const text = (inp?.value || '').trim();
+    if (!text) return;
+    await post('/api/linux/notifications/reply', {
+      key: replyBtn.dataset.notifReply,
+      replyActionKey: replyBtn.dataset.replyAction,
+      text,
+    });
+    loadNotifs();
+  }
+});
 
 /* ================= UPDATER ================= */
 async function checkUpdates() {
@@ -2221,12 +2406,23 @@ async function refreshAll() {
     // Camera section
     const cam = lx.camera || {};
     STATE.camActive = !!cam.active;
-    document.getElementById('camDevPill').textContent = cam.v4l2Device ? `v4l2: ${cam.v4l2Device}` : 'No v4l2loopback';
+    STATE.camTorch = !!cam.torch;
+    if (cam.lens) {
+      STATE.camLens = cam.lens;
+      document.getElementById('camLensBtn').textContent = cam.lens === 'rear' ? 'Rear' : 'Front';
+    }
+    document.getElementById('camTorchBtn').className = STATE.camTorch ? 'btn btn-yellow' : 'btn';
+    document.getElementById('camDevPill').textContent = cam.v4l2Device ? `v4l2: ${cam.v4l2Device}` : 'Live Preview (no v4l2)';
     document.getElementById('camStatusTitle').textContent = cam.active
       ? `Streaming Live (${cam.lens || STATE.camLens} · ${cam.width || 1280}×${cam.height || 720})`
       : 'Camera Standby';
     document.getElementById('camStartStopBtn').textContent = cam.active ? '■ Stop' : '▶ Start';
     document.getElementById('camErr').textContent = cam.errorMessage || '';
+    if (cam.active) {
+      ensureCameraStream();
+    } else if (cameraPlayer) {
+      stopCameraPreview();
+    }
 
     // Trackpad section
     const tp = lx.trackpad || { enabled: lx.trackpadEnabled, naturalScrolling: true, speed: 1.4 };
