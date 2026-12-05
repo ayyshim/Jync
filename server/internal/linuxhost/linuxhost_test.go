@@ -70,3 +70,20 @@ func TestTrackpadSettingsAndKeyMapping(t *testing.T) {
 		t.Fatalf("expected Cmd+C/V/Z keycodes to map to Linux evdev codes")
 	}
 }
+
+func TestLogicalMonitorSizeAndSliceHeaderDetection(t *testing.T) {
+	lw, lh := MonitorLogicalSize(HyprMonitor{Width: 2560, Height: 1600, Scale: 1.6})
+	if lw != 1600 || lh != 1000 {
+		t.Fatalf("expected 1600x1000 logical size, got %dx%d", lw, lh)
+	}
+	// first_mb_in_slice == 0 starts with 0x80 bit set
+	firstSlice := []byte{0, 0, 0, 1, 0x65, 0x88, 0x84}
+	// continuation slice (first_mb_in_slice > 0) starts with 0 bit
+	contSlice := []byte{0, 0, 0, 1, 0x65, 0x42, 0x10}
+	if !isNewPictureSlice(firstSlice) {
+		t.Fatalf("expected first_mb_in_slice=0 to be detected as new picture")
+	}
+	if isNewPictureSlice(contSlice) {
+		t.Fatalf("expected continuation slice to NOT start a new picture")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -184,26 +185,86 @@ func (h *HyprlandClient) MoveCursor(x, y int) error {
 	return h.Dispatch("movecursor", strconv.Itoa(x), strconv.Itoa(y))
 }
 
-// ApplyMonitorLayout updates monitor positions in Hyprland via `hyprctl keyword monitor ...`.
+// MonitorLogicalSize returns a Hyprland monitor's logical (scaled) dimensions in layout space.
+func MonitorLogicalSize(m HyprMonitor) (int, int) {
+	scale := m.Scale
+	if scale <= 0 {
+		scale = 1
+	}
+	w := int(math.Round(float64(m.Width) / scale))
+	h := int(math.Round(float64(m.Height) / scale))
+	if w < 1 {
+		w = m.Width
+	}
+	if h < 1 {
+		h = m.Height
+	}
+	return w, h
+}
+
+// ApplyMonitorLayout updates monitor positions atomically in Hyprland via `hyprctl --batch`.
 func (h *HyprlandClient) ApplyMonitorLayout(updates []MonitorLayoutUpdate) error {
 	if !h.Available() {
 		return fmt.Errorf("Hyprland IPC not detected")
 	}
+	liveMons, _ := h.Monitors()
+	liveByName := make(map[string]HyprMonitor, len(liveMons))
+	for _, m := range liveMons {
+		liveByName[m.Name] = m
+	}
+
+	cmds := make([]string, 0, len(updates))
 	for _, u := range updates {
-		if u.Name == "" || u.Width <= 0 || u.Height <= 0 {
+		if u.Name == "" {
 			continue
 		}
+		w, ht := u.Width, u.Height
 		hz := u.RefreshRate
+		scale := u.Scale
+		if live, ok := liveByName[u.Name]; ok {
+			if w <= 0 {
+				w = live.Width
+			}
+			if ht <= 0 {
+				ht = live.Height
+			}
+			if hz <= 1 {
+				hz = live.RefreshRate
+			}
+			if scale <= 0 {
+				scale = live.Scale
+			}
+		}
+		if w <= 0 || ht <= 0 {
+			continue
+		}
 		if hz <= 1 {
 			hz = 60
 		}
-		scale := u.Scale
 		if scale <= 0 {
 			scale = 1
 		}
-		spec := fmt.Sprintf("%s,%dx%d@%.2f,%dx%d,%.2f", u.Name, u.Width, u.Height, hz, u.X, u.Y, scale)
-		if out, err := h.Run("keyword", "monitor", spec); err != nil {
-			return fmt.Errorf("monitor %s: %v (%s)", u.Name, err, strings.TrimSpace(string(out)))
+		scaleStr := strconv.FormatFloat(scale, 'f', -1, 64)
+		hzInt := int(math.Round(hz))
+		modeSpec := fmt.Sprintf("%dx%d@%d", w, ht, hzInt)
+		spec := fmt.Sprintf("%s,%s,%dx%d,%s", u.Name, modeSpec, u.X, u.Y, scaleStr)
+		cmds = append(cmds, "keyword monitor "+spec)
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+
+	batch := strings.Join(cmds, " ; ")
+	out, err := h.Run("--batch", batch)
+	if err != nil {
+		return fmt.Errorf("hyprctl batch failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	// hyprctl returns exit 0 even if a keyword fails — verify output contains no errors.
+	outStr := strings.TrimSpace(string(out))
+	for _, line := range strings.Split(outStr, "\n") {
+		l := strings.TrimSpace(line)
+		if l != "" && !strings.EqualFold(l, "ok") {
+			return fmt.Errorf("hyprctl rejected layout: %s", l)
 		}
 	}
 	return nil

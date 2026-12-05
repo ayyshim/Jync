@@ -2,6 +2,8 @@
 
 package linuxhost
 
+import "fmt"
+
 // Linux input codes exposed identically on non-Linux builds so shared input logic & tests compile everywhere.
 const (
 	btnLeft   = 0x110
@@ -66,3 +68,7 @@ func (v *VirtualInput) Key(code uint16, pressed bool) {}
 func (v *VirtualInput) KeyCombo(mods []uint16, key uint16) {}
 func (v *VirtualInput) MoveAbs(x, y int32)        {}
 func (v *VirtualInput) AbsButton(code uint16, pressed bool) {}
+
+func createFIFO(_ string) error {
+	return fmt.Errorf("mkfifo only supported on linux")
+}

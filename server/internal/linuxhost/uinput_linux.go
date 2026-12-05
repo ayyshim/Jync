@@ -479,3 +479,7 @@ func writeEvent(f *os.File, typ, code uint16, val int32) {
 	binary.LittleEndian.PutUint32(buf[20:24], uint32(val))
 	_, _ = f.Write(buf[:])
 }
+
+func createFIFO(path string) error {
+	return syscall.Mkfifo(path, 0o600)
+}
