@@ -212,7 +212,14 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleRelease -x lintVitalRelease
+          for attempt in 1 2 3; do
+            if ./gradlew testDebugUnitTest assembleRelease -x lintVitalRelease; then
+              exit 0
+            fi
+            echo "Gradle build attempt ${attempt} failed (retrying in 10s for transient Maven/Plugin Portal errors)..."
+            sleep 10
+          done
+          exit 1
 
       - name: Rename and upload split Android APKs directly to Release
         env:
