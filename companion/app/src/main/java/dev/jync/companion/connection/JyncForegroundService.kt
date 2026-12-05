@@ -93,6 +93,7 @@ class JyncForegroundService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        KnownHostsStore.init(this)
         createNotificationChannel()
         promoteForeground(includeMediaProjection = false, includeCamera = false)
 
@@ -219,7 +220,16 @@ class JyncForegroundService : LifecycleService() {
         when (frame.type) {
             WireProtocol.ControlOpcode.HELLO -> {
                 val name = json.optString("deviceName", "Host")
-                MuxServer.updatePeerName(name)
+                val osField = json.optString("os", "")
+                val osVersion = json.optString("osVersion", "")
+                val detectedOs = HostOS.detect(osField, osVersion, name)
+                MuxServer.updatePeerInfo(name, detectedOs)
+                KnownHostsStore.remember(
+                    name = name,
+                    os = detectedOs,
+                    osVersion = osVersion,
+                    lastIp = LanDirectClient.lanHost.value.orEmpty()
+                )
                 sendHello()
             }
             WireProtocol.ControlOpcode.PING -> {
@@ -227,6 +237,11 @@ class JyncForegroundService : LifecycleService() {
             }
             WireProtocol.ControlOpcode.LAN_CONFIG -> {
                 LanDirectClient.configureFromJson(json)
+                val firstIp = json.optJSONArray("hosts")?.optString(0).orEmpty()
+                val curPeer = MuxServer.peerName.value
+                if (firstIp.isNotBlank() && curPeer.isNotBlank() && !curPeer.startsWith("Connected via") && !curPeer.startsWith("Waiting")) {
+                    KnownHostsStore.updateLastIp(curPeer, firstIp)
+                }
             }
             WireProtocol.ControlOpcode.APP_CATALOG_REQ -> {
                 serviceScope.launch {

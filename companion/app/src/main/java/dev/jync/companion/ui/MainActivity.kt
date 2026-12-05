@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FlashOff
@@ -121,7 +122,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.jync.companion.R
 import dev.jync.companion.camera.ContinuityCameraState
+import dev.jync.companion.connection.HostOS
 import dev.jync.companion.connection.JyncForegroundService
+import dev.jync.companion.connection.KnownHostsStore
 import dev.jync.companion.connection.LanDirectClient
 import dev.jync.companion.connection.MuxServer
 import dev.jync.companion.deck.DeckTabScreen
@@ -527,6 +530,12 @@ private fun StatusStageView(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val peerOs by MuxServer.peerOs.collectAsState()
+    val knownHosts by KnownHostsStore.hosts.collectAsState()
+
+    LaunchedEffect(Unit) {
+        KnownHostsStore.init(context)
+    }
 
     var cameraGranted by remember { mutableStateOf(hasCameraPermission(context)) }
     var notifEnabled by remember { mutableStateOf(JyncNotificationListenerService.isEnabled()) }
@@ -611,8 +620,8 @@ private fun StatusStageView(
         Spacer(modifier = Modifier.height(4.dp))
 
         Text(
-            text = "Jync Companion · $appVersion",
-            color = Color(0xFF38BDF8).copy(alpha = 0.85f),
+            text = "Jync Companion · $appVersion" + if (isConnected && peerOs != HostOS.UNKNOWN) " · ${peerOs.displayLabel}" else "",
+            color = if (isConnected && peerOs.isLinuxLike) Color(0xFF34D399) else Color(0xFF38BDF8).copy(alpha = 0.85f),
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace
@@ -732,6 +741,109 @@ private fun StatusStageView(
             actionLabel = if (cameraGranted) "Ready" else "Allow"
         ) {
             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        }
+
+        if (knownHosts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.White.copy(alpha = 0.055f))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "REMEMBERED DESKTOPS",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp
+                )
+                knownHosts.forEach { host ->
+                    val isCurrent = isConnected && host.name.equals(peerName, ignoreCase = true)
+                    val osTint = if (host.os.isLinuxLike) Color(0xFF34D399) else Color(0xFF38BDF8)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isCurrent) osTint.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
+                            .border(
+                                1.dp,
+                                if (isCurrent) osTint.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.07f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DesktopWindows,
+                            contentDescription = null,
+                            tint = osTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = host.name,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = host.os.displayLabel,
+                                    color = osTint,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(osTint.copy(alpha = 0.16f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                            if (host.lastIp.isNotBlank() || isCurrent) {
+                                Text(
+                                    text = buildString {
+                                        if (isCurrent) append("Connected")
+                                        if (host.lastIp.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(host.lastIp)
+                                        }
+                                    },
+                                    color = if (isCurrent) Color(0xFF34D399) else Color.White.copy(alpha = 0.50f),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (!isCurrent) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .clickable { KnownHostsStore.forget(host.id) }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Forget ${host.name}",
+                                    tint = Color.White.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(18.dp))

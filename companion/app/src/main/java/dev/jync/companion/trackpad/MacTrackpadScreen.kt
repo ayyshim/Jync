@@ -173,6 +173,8 @@ fun MacTrackpadScreen(
     val haptics = remember(context) { TrackpadHaptics(context) }
 
     val isConnected by MuxServer.isConnected.collectAsState()
+    val peerOs by MuxServer.peerOs.collectAsState()
+    val isLinuxHost = peerOs.isLinuxLike
     val lanRttMs by LanDirectClient.lanRttMs.collectAsState()
     val deckApps by DeckStore.apps.collectAsState()
     val hapticsEnabled by TrackpadHaptics.isEnabled.collectAsState()
@@ -706,46 +708,80 @@ fun MacTrackpadScreen(
                 TrackpadIconButton(icon = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") {
                     haptics.click()
                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_NAV_BACK)
-                    lastGestureLabel = "Back (⌘[)"
+                    lastGestureLabel = if (isLinuxHost) "Back (Alt+←)" else "Back (⌘[)"
                 }
                 TrackpadIconButton(icon = Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward") {
                     haptics.click()
                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_NAV_FORWARD)
-                    lastGestureLabel = "Forward (⌘])"
+                    lastGestureLabel = if (isLinuxHost) "Forward (Alt+→)" else "Forward (⌘])"
                 }
             }
 
-            // Quick macOS Shortcuts Strip
+            // OS-Aware Quick Shortcuts Strip (macOS vs Omarchy/Linux)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                GlassActionPill("Mission Ctrl", icon = Icons.Rounded.ViewCarousel) {
-                    haptics.gestureConfirm()
-                    TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
-                    lastGestureLabel = "Mission Control"
-                }
-                GlassActionPill("⌘ Space") {
-                    haptics.click()
-                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_SPACE, TrackpadSender.MOD_CMD)
-                }
-                GlassActionPill("⌘ Tab") {
-                    haptics.click()
-                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_TAB, TrackpadSender.MOD_CMD)
-                }
-                GlassActionPill("⌘ C") {
-                    haptics.click()
-                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_C, TrackpadSender.MOD_CMD)
-                }
-                GlassActionPill("⌘ V") {
-                    haptics.click()
-                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_V, TrackpadSender.MOD_CMD)
-                }
-                GlassActionPill("⌘ Z") {
-                    haptics.click()
-                    TrackpadSender.sendKeyPress(TrackpadSender.KVK_Z, TrackpadSender.MOD_CMD)
+                if (isLinuxHost) {
+                    GlassActionPill("Expo", icon = Icons.Rounded.ViewCarousel) {
+                        haptics.gestureConfirm()
+                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
+                        lastGestureLabel = "Expo Overview"
+                    }
+                    GlassActionPill("Walker", icon = Icons.Rounded.Apps) {
+                        haptics.gestureConfirm()
+                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_LAUNCHPAD)
+                        lastGestureLabel = "Walker Launcher"
+                    }
+                    GlassActionPill("Alt Tab") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_TAB, TrackpadSender.MOD_OPTION)
+                        lastGestureLabel = "Alt+Tab"
+                    }
+                    GlassActionPill("Ctrl C") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_C, TrackpadSender.MOD_CTRL)
+                    }
+                    GlassActionPill("Ctrl V") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_V, TrackpadSender.MOD_CTRL)
+                    }
+                    GlassActionPill("Ctrl Z") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_Z, TrackpadSender.MOD_CTRL)
+                    }
+                    GlassActionPill("Ctrl W") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_W, TrackpadSender.MOD_CTRL)
+                    }
+                } else {
+                    GlassActionPill("Mission Ctrl", icon = Icons.Rounded.ViewCarousel) {
+                        haptics.gestureConfirm()
+                        TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
+                        lastGestureLabel = "Mission Control"
+                    }
+                    GlassActionPill("⌘ Space") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_SPACE, TrackpadSender.MOD_CMD)
+                    }
+                    GlassActionPill("⌘ Tab") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_TAB, TrackpadSender.MOD_CMD)
+                    }
+                    GlassActionPill("⌘ C") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_C, TrackpadSender.MOD_CMD)
+                    }
+                    GlassActionPill("⌘ V") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_V, TrackpadSender.MOD_CMD)
+                    }
+                    GlassActionPill("⌘ Z") {
+                        haptics.click()
+                        TrackpadSender.sendKeyPress(TrackpadSender.KVK_Z, TrackpadSender.MOD_CMD)
+                    }
                 }
                 GlassActionPill("Esc") {
                     haptics.click()
@@ -885,6 +921,8 @@ private fun SpacesGestureStrip(
     pingLabel: String,
     onGestureLabel: (String) -> Unit
 ) {
+    val peerOs by MuxServer.peerOs.collectAsState()
+    val isLinux = peerOs.isLinuxLike
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -902,7 +940,7 @@ private fun SpacesGestureStrip(
             )
             .border(1.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
             .systemGestureExclusion()
-            .pointerInput(Unit) {
+            .pointerInput(isLinux) {
                 awaitPointerEventScope {
                     var startPos = Offset.Zero
                     var triggered = false
@@ -930,20 +968,20 @@ private fun SpacesGestureStrip(
                                     haptics.gestureConfirm()
                                     if (dx < 0) {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
-                                        onGestureLabel("Next Space →")
+                                        onGestureLabel(if (isLinux) "Next Workspace →" else "Next Space →")
                                     } else {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_LEFT)
-                                        onGestureLabel("← Previous Space")
+                                        onGestureLabel(if (isLinux) "← Prev Workspace" else "← Previous Space")
                                     }
                                 } else if (abs(dy) > vThreshold && abs(dy) > abs(dx)) {
                                     triggered = true
                                     haptics.gestureConfirm()
                                     if (dy < 0) {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
-                                        onGestureLabel("Mission Control")
+                                        onGestureLabel(if (isLinux) "Expo Overview" else "Mission Control")
                                     } else {
                                         TrackpadSender.sendGesture(TrackpadSender.GESTURE_APP_EXPOSE)
-                                        onGestureLabel("App Exposé")
+                                        onGestureLabel(if (isLinux) "Cycle Windows" else "App Exposé")
                                     }
                                 }
                             }
@@ -952,7 +990,7 @@ private fun SpacesGestureStrip(
                             if (!triggered) {
                                 haptics.gestureConfirm()
                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
-                                onGestureLabel("Mission Control")
+                                onGestureLabel(if (isLinux) "Expo Overview" else "Mission Control")
                             }
                             tracking = false
                             triggered = false
@@ -977,7 +1015,11 @@ private fun SpacesGestureStrip(
                     modifier = Modifier.size(if (heightDp >= 48) 17.dp else 15.dp)
                 )
                 Text(
-                    text = "◀ ▶ Spaces   ·   ▲ / Tap Mission Control   ·   ▼ Exposé",
+                    text = if (isLinux) {
+                        "◀ ▶ Workspaces   ·   ▲ / Tap Expo   ·   ▼ Cycle Win"
+                    } else {
+                        "◀ ▶ Spaces   ·   ▲ / Tap Mission Control   ·   ▼ Exposé"
+                    },
                     color = Color.White.copy(alpha = 0.88f),
                     fontSize = if (heightDp >= 48) 12.5.sp else 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1384,13 +1426,13 @@ private fun MultiTouchTrackpadSurface(
                                                     didTwoFingerScrollOrPinch = true
                                                     haptics.gestureConfirm()
                                                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_IN)
-                                                    onGestureLabel("2F Pinch Zoom In (⌘+)")
+                                                    onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "2F Pinch Zoom In (Ctrl+)" else "2F Pinch Zoom In (⌘+)")
                                                     accumPinch = 0f
                                                 } else if (accumPinch <= -twoFingerPinchStepPx) {
                                                     didTwoFingerScrollOrPinch = true
                                                     haptics.gestureConfirm()
                                                     TrackpadSender.sendGesture(TrackpadSender.GESTURE_ZOOM_OUT)
-                                                    onGestureLabel("2F Pinch Zoom Out (⌘-)")
+                                                    onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "2F Pinch Zoom Out (Ctrl-)" else "2F Pinch Zoom Out (⌘-)")
                                                     accumPinch = 0f
                                                 }
                                             }
@@ -1447,20 +1489,20 @@ private fun MultiTouchTrackpadSurface(
                                             haptics.gestureConfirm()
                                             if (accumDy < 0) {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
-                                                onGestureLabel("3F Up → Mission Control")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "3F Up → Expo Overview" else "3F Up → Mission Control")
                                             } else {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_APP_EXPOSE)
-                                                onGestureLabel("3F Down → App Exposé")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "3F Down → Cycle Windows" else "3F Down → App Exposé")
                                             }
                                         } else if (abs(accumDx) > threshold && abs(accumDx) > abs(accumDy)) {
                                             multiSwipeTriggered = true
                                             haptics.gestureConfirm()
                                             if (accumDx < 0) {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
-                                                onGestureLabel("3F Left → Next Space")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "3F Left → Next Workspace" else "3F Left → Next Space")
                                             } else {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_LEFT)
-                                                onGestureLabel("3F Right → Previous Space")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "3F Right → Prev Workspace" else "3F Right → Previous Space")
                                             }
                                         }
                                     }
@@ -1491,7 +1533,7 @@ private fun MultiTouchTrackpadSurface(
                                                 multiSwipeTriggered = true
                                                 haptics.gestureConfirm()
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_LAUNCHPAD)
-                                                onGestureLabel("4F Pinch → Spotlight")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "4F Pinch → Walker" else "4F Pinch → Spotlight")
                                             }
                                         } else {
                                             prevFourFingerSpread = avgSpread
@@ -1503,20 +1545,20 @@ private fun MultiTouchTrackpadSurface(
                                             haptics.gestureConfirm()
                                             if (fourFingerAccumDy < 0) {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_MISSION_CONTROL)
-                                                onGestureLabel("4F Up → Mission Control")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "4F Up → Expo Overview" else "4F Up → Mission Control")
                                             } else {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_APP_EXPOSE)
-                                                onGestureLabel("4F Down → App Exposé")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "4F Down → Cycle Windows" else "4F Down → App Exposé")
                                             }
                                         } else if (!multiSwipeTriggered && abs(fourFingerAccumDx) > swipeThreshold && abs(fourFingerAccumDx) > abs(fourFingerAccumDy)) {
                                             multiSwipeTriggered = true
                                             haptics.gestureConfirm()
                                             if (fourFingerAccumDx < 0) {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_RIGHT)
-                                                onGestureLabel("4F Left → Next Space")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "4F Left → Next Workspace" else "4F Left → Next Space")
                                             } else {
                                                 TrackpadSender.sendGesture(TrackpadSender.GESTURE_SPACE_LEFT)
-                                                onGestureLabel("4F Right → Previous Space")
+                                                onGestureLabel(if (MuxServer.peerOs.value.isLinuxLike) "4F Right → Prev Workspace" else "4F Right → Previous Space")
                                             }
                                         }
                                     }

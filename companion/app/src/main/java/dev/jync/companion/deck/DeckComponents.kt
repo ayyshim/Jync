@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.jync.companion.connection.MuxServer
 import dev.jync.companion.trackpad.TrackpadHaptics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -99,6 +100,7 @@ fun DeckTabScreen(
     val context = LocalContext.current
     val haptics = remember(context) { TrackpadHaptics(context) }
     val apps by DeckStore.apps.collectAsState()
+    val peerOs by MuxServer.peerOs.collectAsState()
     var lastStatus by remember { mutableStateOf<String?>(null) }
     var actionTarget by remember { mutableStateOf<DeckApp?>(null) }
     var windowPickerBundleId by remember { mutableStateOf<String?>(null) }
@@ -192,7 +194,11 @@ fun DeckTabScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Tap = Focus · ▲ Full · ▼ Min · ◀/▶ Move Display · Hold = More",
+            text = if (peerOs.isLinuxLike) {
+                "Tap = Focus · ▲ Full · ▼ Hide · ◀/▶ Move Mon/WS · Hold = More"
+            } else {
+                "Tap = Focus · ▲ Full · ▼ Min · ◀/▶ Move Display · Hold = More"
+            },
             color = Color.White.copy(alpha = 0.48f),
             fontSize = 11.sp,
             textAlign = TextAlign.Center,
@@ -324,6 +330,8 @@ private fun DeckAppTile(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val currentApp by rememberUpdatedState(app)
+    val peerOs by MuxServer.peerOs.collectAsState()
+    val currentPeerOs by rememberUpdatedState(peerOs)
     val currentOnSmartTap by rememberUpdatedState(onSmartTap)
     val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
     val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
@@ -463,10 +471,11 @@ private fun DeckAppTile(
                     }
 
                     val liveApp = currentApp
+                    val allowHorizontalSwipe = liveApp.displayCount > 1 || currentPeerOs.isLinuxLike
                     if (liveApp.isRunning && !longPressFired && dist > swipeLockSlopPx) {
                         if (lockedAxis == 0) {
-                            lockedAxis = if (abs(dx) > abs(dy) * 1.15f && liveApp.displayCount > 1) {
-                                2 // Horizontal -> Move across monitors
+                            lockedAxis = if (abs(dx) > abs(dy) * 1.15f && allowHorizontalSwipe) {
+                                2 // Horizontal -> Move across monitors (or workspaces on Linux)
                             } else if (abs(dy) > abs(dx) * 1.15f) {
                                 1 // Vertical -> Fullscreen / Minimize
                             } else {
@@ -638,19 +647,31 @@ private fun DeckAppTile(
                 }
             }
 
-            // Live 4-way swipe action feedback overlay (▼ Min / ▲ Full / ◀ D1 / ▶ D2)
+            // Live 4-way swipe action feedback overlay (OS-aware for macOS vs Omarchy/Hyprland)
             if (activeSwipeDir != TileSwipeDir.NONE) {
+                val isLinux = peerOs.isLinuxLike
                 val (overlayLabel, overlayColor) = when (activeSwipeDir) {
-                    TileSwipeDir.DOWN -> "▼ Min" to DeckMinimizedOrange
+                    TileSwipeDir.DOWN -> {
+                        val lbl = if (isLinux) (if (app.isMinimized) "▼ Show" else "▼ Hide") else "▼ Min"
+                        lbl to DeckMinimizedOrange
+                    }
                     TileSwipeDir.UP -> "▲ Full" to DeckFocusedCyan
                     TileSwipeDir.LEFT -> {
-                        val dest = app.displayIndex?.let { if (it > 1) "◀ D${it - 1}" else "◀ D1" } ?: "◀ Left"
+                        val dest = if (isLinux && app.displayCount <= 1) {
+                            "◀ WS−"
+                        } else {
+                            app.displayIndex?.let { if (it > 1) "◀ D${it - 1}" else "◀ D1" } ?: "◀ Left"
+                        }
                         dest to displayMovePurple
                     }
                     TileSwipeDir.RIGHT -> {
-                        val dest = app.displayIndex?.let {
-                            if (it < app.displayCount) "D${it + 1} ▶" else "D${app.displayCount} ▶"
-                        } ?: "Right ▶"
+                        val dest = if (isLinux && app.displayCount <= 1) {
+                            "WS+ ▶"
+                        } else {
+                            app.displayIndex?.let {
+                                if (it < app.displayCount) "D${it + 1} ▶" else "D${app.displayCount} ▶"
+                            } ?: "Right ▶"
+                        }
                         dest to displayMovePurple
                     }
                     TileSwipeDir.NONE -> "" to Color.White

@@ -217,7 +217,12 @@ object DeckStore {
 
     fun performSwipeDownMinimize(app: DeckApp): String {
         if (!app.isRunning) return ""
+        val isLinux = MuxServer.peerOs.value.isLinuxLike
         sendAction(app.bundleId, "minimize")
+        if (isLinux && app.isMinimized) {
+            applyOptimisticFocus(app.bundleId, app.windows.firstOrNull()?.windowId)
+            return "Restored ${app.name}"
+        }
         if (app.windows.size <= 1) {
             _apps.value = _apps.value.map { item ->
                 if (item.bundleId == app.bundleId) {
@@ -231,7 +236,7 @@ object DeckStore {
                 }
             }
         }
-        return "Minimized ${app.name}"
+        return if (isLinux) "Hidden ${app.name}" else "Minimized ${app.name}"
     }
 
     fun performSwipeUpFullscreen(app: DeckApp): String {
@@ -244,8 +249,12 @@ object DeckStore {
     }
 
     fun performSwipeLeftDisplay(app: DeckApp): String {
-        if (!app.isRunning || app.displayCount <= 1) return ""
+        val isLinux = MuxServer.peerOs.value.isLinuxLike
+        if (!app.isRunning || (!isLinux && app.displayCount <= 1)) return ""
         sendAction(app.bundleId, "moveToLeftDisplay")
+        if (app.displayCount <= 1 && isLinux) {
+            return "Moved ${app.name} → Prev Workspace"
+        }
         val target = app.displayIndex?.let { (it - 1).coerceAtLeast(1) }
         if (target != null) {
             applyOptimisticDisplayMove(app.bundleId, target)
@@ -254,8 +263,12 @@ object DeckStore {
     }
 
     fun performSwipeRightDisplay(app: DeckApp): String {
-        if (!app.isRunning || app.displayCount <= 1) return ""
+        val isLinux = MuxServer.peerOs.value.isLinuxLike
+        if (!app.isRunning || (!isLinux && app.displayCount <= 1)) return ""
         sendAction(app.bundleId, "moveToRightDisplay")
+        if (app.displayCount <= 1 && isLinux) {
+            return "Moved ${app.name} → Next Workspace"
+        }
         val target = app.displayIndex?.let { (it + 1).coerceAtMost(app.displayCount) }
         if (target != null) {
             applyOptimisticDisplayMove(app.bundleId, target)
