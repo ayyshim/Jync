@@ -49,4 +49,24 @@ func TestExtractCompleteAnnexBNALs(t *testing.T) {
 	if AnnexBNALType(rem) != 5 {
 		t.Fatalf("expected IDR remainder (type 5), got %d", AnnexBNALType(rem))
 	}
+
+	flushed := ExtractAllAnnexBNALs(rem)
+	if len(flushed) != 1 || AnnexBNALType(flushed[0]) != 5 {
+		t.Fatalf("expected ExtractAllAnnexBNALs to flush trailing IDR, got %d NALs", len(flushed))
+	}
+}
+
+func TestTrackpadSettingsAndKeyMapping(t *testing.T) {
+	in := NewInputInjector(NewHyprlandClient(), nil)
+	defer in.Close()
+
+	nat := false
+	spd := 2.2
+	st := in.UpdateSettings(nil, &nat, &spd)
+	if !st.Enabled || st.NaturalScrolling || st.Speed != 2.2 {
+		t.Fatalf("unexpected trackpad settings: %+v", st)
+	}
+	if macKeyCodeToLinux(8) != keyC || macKeyCodeToLinux(9) != keyV || macKeyCodeToLinux(6) != keyZ {
+		t.Fatalf("expected Cmd+C/V/Z keycodes to map to Linux evdev codes")
+	}
 }

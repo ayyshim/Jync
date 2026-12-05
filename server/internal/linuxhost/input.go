@@ -43,19 +43,30 @@ type DisplayRect struct {
 	Height int
 }
 
+// TrackpadSettings configures sensitivity and scrolling direction for Omarchy Trackpad.
+type TrackpadSettings struct {
+	Enabled          bool    `json:"enabled"`
+	NaturalScrolling bool    `json:"naturalScrolling"`
+	Speed            float64 `json:"speed"`
+}
+
 // InputInjector translates incoming Jync Trackpad, Gesture, Keyboard, and Direct Monitor Touch
 // frames into native kernel /dev/uinput events and Hyprland dispatches.
 type InputInjector struct {
-	mu                   sync.RWMutex
-	enabled              bool
-	uinput               *VirtualInput
-	hypr                 *HyprlandClient
-	activeDisplayBounds  func() (*DisplayRect, DisplayRect) // (targetMonitor, totalDesktop)
+	mu                  sync.RWMutex
+	enabled             bool
+	naturalScrolling    bool
+	speed               float64
+	uinput              *VirtualInput
+	hypr                *HyprlandClient
+	activeDisplayBounds func() (*DisplayRect, DisplayRect) // (targetMonitor, totalDesktop)
 }
 
 func NewInputInjector(hypr *HyprlandClient, boundsProvider func() (*DisplayRect, DisplayRect)) *InputInjector {
 	return &InputInjector{
 		enabled:             true,
+		naturalScrolling:    true,
+		speed:               1.4,
 		uinput:              NewVirtualInput(),
 		hypr:                hypr,
 		activeDisplayBounds: boundsProvider,
@@ -72,6 +83,41 @@ func (in *InputInjector) SetEnabled(enabled bool) {
 	in.mu.Unlock()
 }
 
+func (in *InputInjector) UpdateSettings(enabled *bool, naturalScrolling *bool, speed *float64) TrackpadSettings {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if enabled != nil {
+		in.enabled = *enabled
+	}
+	if naturalScrolling != nil {
+		in.naturalScrolling = *naturalScrolling
+	}
+	if speed != nil {
+		s := *speed
+		if s < 0.4 {
+			s = 0.4
+		} else if s > 3.5 {
+			s = 3.5
+		}
+		in.speed = s
+	}
+	return TrackpadSettings{
+		Enabled:          in.enabled,
+		NaturalScrolling: in.naturalScrolling,
+		Speed:            in.speed,
+	}
+}
+
+func (in *InputInjector) Settings() TrackpadSettings {
+	in.mu.RLock()
+	defer in.mu.RUnlock()
+	return TrackpadSettings{
+		Enabled:          in.enabled,
+		NaturalScrolling: in.naturalScrolling,
+		Speed:            in.speed,
+	}
+}
+
 func (in *InputInjector) IsEnabled() bool {
 	in.mu.RLock()
 	defer in.mu.RUnlock()
@@ -82,17 +128,43 @@ func (in *InputInjector) Status() (bool, string) {
 	return in.uinput.Available()
 }
 
+func (in *InputInjector) Reinit() (bool, string) {
+	return in.uinput.Reinit()
+}
+
 func (in *InputInjector) HandleFrame(frame protocol.WireFrame) {
-	if !in.IsEnabled() {
+	in.mu.RLock()
+	enabled := in.enabled
+	natural := in.naturalScrolling
+	speed := in.speed
+	in.mu.RUnlock()
+	if !enabled {
 		return
 	}
+
 	switch frame.Type {
 	case InputMacMouseMove:
 		if len(frame.Payload) < 4 {
 			return
 		}
-		dx := int32(int16(binary.BigEndian.Uint16(frame.Payload[0:2])))
-		dy := int32(int16(binary.BigEndian.Uint16(frame.Payload[2:4])))
+		rawDX := float64(int16(binary.BigEndian.Uint16(frame.Payload[0:2])))
+		rawDY := float64(int16(binary.BigEndian.Uint16(frame.Payload[2:4])))
+		dx := int32(math.Round(rawDX * speed))
+		dy := int32(math.Round(rawDY * speed))
+		if dx == 0 && rawDX != 0 {
+			if rawDX > 0 {
+				dx = 1
+			} else {
+				dx = -1
+			}
+		}
+		if dy == 0 && rawDY != 0 {
+			if rawDY > 0 {
+				dy = 1
+			} else {
+				dy = -1
+			}
+		}
 		in.uinput.MoveRel(dx, dy)
 
 	case InputMacMouseButton:
@@ -125,6 +197,10 @@ func (in *InputInjector) HandleFrame(frame protocol.WireFrame) {
 		}
 		dx := int32(int16(binary.BigEndian.Uint16(frame.Payload[0:2])))
 		dy := int32(int16(binary.BigEndian.Uint16(frame.Payload[2:4])))
+		if !natural {
+			dx = -dx
+			dy = -dy
+		}
 		in.uinput.Scroll(dx, dy)
 
 	case InputMacGesture:
@@ -166,7 +242,6 @@ func (in *InputInjector) handleGesture(kind byte) {
 	case GestureSpaceRight:
 		_ = in.hypr.Dispatch("workspace", "e+1")
 	case GestureMissionControl:
-		// Works on Omarchy's default Hyprland bindings (try hyprexpo, fallback to workspace switcher)
 		if err := in.hypr.Dispatch("hyprexpo:expo", "toggle"); err != nil {
 			_ = in.hypr.Dispatch("togglespecialworkspace", "magic")
 		}
@@ -175,11 +250,13 @@ func (in *InputInjector) handleGesture(kind byte) {
 	case GestureShowDesktop:
 		_ = in.hypr.Dispatch("togglespecialworkspace", "desktop")
 	case GestureLaunchpad:
-		// Omarchy app launcher (walker / wofi / rofi)
 		go func() {
+			env := in.hypr.CommandEnv()
 			for _, bin := range []string{"walker", "wofi", "rofi"} {
 				if p, err := exec.LookPath(bin); err == nil {
-					_ = exec.Command(p).Start()
+					cmd := exec.Command(p)
+					cmd.Env = env
+					_ = cmd.Start()
 					return
 				}
 			}
@@ -204,31 +281,54 @@ func (in *InputInjector) handleDisplayTouch(action byte, normX, normY float32) {
 		return
 	}
 
-	absX, absY := MapMonitorTouchToDesktopAbs(normX, normY, *target, desktop)
-	in.uinput.MoveAbs(absX, absY)
+	nx := math.Max(0, math.Min(1, float64(normX)))
+	ny := math.Max(0, math.Min(1, float64(normY)))
+	px := target.X + int(math.Round(nx*float64(target.Width)))
+	py := target.Y + int(math.Round(ny*float64(target.Height)))
+
+	// Prefer Hyprland `movecursor` for pixel-exact positioning across mixed-scale / headless monitors,
+	// falling back to uinput EV_ABS if Hyprland IPC is unavailable.
+	movedViaHypr := false
+	if in.hypr != nil && in.hypr.Available() {
+		if err := in.hypr.MoveCursor(px, py); err == nil {
+			movedViaHypr = true
+		}
+	}
+	if !movedViaHypr {
+		absX, absY := MapMonitorTouchToDesktopAbs(normX, normY, *target, desktop)
+		in.uinput.MoveAbs(absX, absY)
+	}
+
+	clickBtn := func(code uint16, pressed bool) {
+		if movedViaHypr {
+			in.uinput.Button(code, pressed)
+		} else {
+			in.uinput.AbsButton(code, pressed)
+		}
+	}
 
 	switch action {
 	case 0: // move
 	case 1: // down
-		in.uinput.AbsButton(btnLeft, true)
+		clickBtn(btnLeft, true)
 	case 2: // up
-		in.uinput.AbsButton(btnLeft, false)
+		clickBtn(btnLeft, false)
 	case 3: // click
-		in.uinput.AbsButton(btnLeft, true)
+		clickBtn(btnLeft, true)
 		time.Sleep(10 * time.Millisecond)
-		in.uinput.AbsButton(btnLeft, false)
+		clickBtn(btnLeft, false)
 	case 4: // doubleClick
-		in.uinput.AbsButton(btnLeft, true)
+		clickBtn(btnLeft, true)
 		time.Sleep(10 * time.Millisecond)
-		in.uinput.AbsButton(btnLeft, false)
+		clickBtn(btnLeft, false)
 		time.Sleep(35 * time.Millisecond)
-		in.uinput.AbsButton(btnLeft, true)
+		clickBtn(btnLeft, true)
 		time.Sleep(10 * time.Millisecond)
-		in.uinput.AbsButton(btnLeft, false)
+		clickBtn(btnLeft, false)
 	case 5: // rightClick
-		in.uinput.AbsButton(btnRight, true)
+		clickBtn(btnRight, true)
 		time.Sleep(10 * time.Millisecond)
-		in.uinput.AbsButton(btnRight, false)
+		clickBtn(btnRight, false)
 	}
 }
 
@@ -295,12 +395,17 @@ func (in *InputInjector) handleKeyEvent(state byte, macKeyCode, modMask uint16) 
 }
 
 func (in *InputInjector) typeText(text string) {
+	env := in.hypr.CommandEnv()
 	if p, err := exec.LookPath("wtype"); err == nil {
-		_ = exec.Command(p, text).Run()
+		cmd := exec.Command(p, text)
+		cmd.Env = env
+		_ = cmd.Run()
 		return
 	}
 	if p, err := exec.LookPath("ydotool"); err == nil {
-		_ = exec.Command(p, "type", text).Run()
+		cmd := exec.Command(p, "type", text)
+		cmd.Env = env
+		_ = cmd.Run()
 	}
 }
 
@@ -315,11 +420,67 @@ func mouseButtonCode(btn byte) uint16 {
 	}
 }
 
-// Maps common macOS virtual keycodes sent by Android Companion keyboard to Linux evdev keycodes.
+// Maps macOS virtual keycodes (Carbon kVK_*) sent by Android Companion keyboard to Linux evdev keycodes.
 func macKeyCodeToLinux(mac uint16) uint16 {
 	switch mac {
+	case 0:
+		return keyA
+	case 1:
+		return keyS
+	case 2:
+		return keyD
+	case 3:
+		return keyF
+	case 4:
+		return keyH
+	case 5:
+		return keyG
+	case 6:
+		return keyZ
+	case 7:
+		return keyX
+	case 8:
+		return keyC
+	case 9:
+		return keyV
+	case 11:
+		return keyB
+	case 12:
+		return keyQ
+	case 13:
+		return keyW
+	case 14:
+		return keyE
+	case 15:
+		return keyR
+	case 16:
+		return keyY
+	case 17:
+		return keyT
+	case 24:
+		return keyEqual
+	case 27:
+		return keyMinus
+	case 31:
+		return keyO
+	case 32:
+		return keyU
+	case 34:
+		return keyI
+	case 35:
+		return keyP
 	case 36:
 		return keyEnter
+	case 37:
+		return keyL
+	case 38:
+		return keyJ
+	case 40:
+		return keyK
+	case 45:
+		return keyN
+	case 46:
+		return keyM
 	case 48:
 		return keyTab
 	case 49:
@@ -338,10 +499,6 @@ func macKeyCodeToLinux(mac uint16) uint16 {
 		return keyDown
 	case 126:
 		return keyUp
-	case 24:
-		return keyEqual
-	case 27:
-		return keyMinus
 	default:
 		return 0
 	}

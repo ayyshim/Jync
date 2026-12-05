@@ -5,6 +5,7 @@ package linuxhost
 import (
 	"encoding/binary"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"syscall"
@@ -21,11 +22,11 @@ const (
 
 	synReport = 0x00
 
-	relX          = 0x00
-	relY          = 0x01
-	relHWheel     = 0x06
-	relWheel      = 0x08
-	relWheelHiRes = 0x0b
+	relX           = 0x00
+	relY           = 0x01
+	relHWheel      = 0x06
+	relWheel       = 0x08
+	relWheelHiRes  = 0x0b
 	relHWheelHiRes = 0x0c
 
 	absX = 0x00
@@ -34,26 +35,54 @@ const (
 	btnLeft   = 0x110
 	btnRight  = 0x111
 	btnMiddle = 0x112
-	btnTouch  = 0x14a
 
 	keyEsc       = 1
 	keyMinus     = 12
 	keyEqual     = 13
 	keyBackspace = 14
 	keyTab       = 15
+	keyQ         = 16
+	keyW         = 17
+	keyE         = 18
+	keyR         = 19
+	keyT         = 20
+	keyY         = 21
+	keyU         = 22
+	keyI         = 23
+	keyO         = 24
+	keyP         = 25
 	keyEnter     = 28
 	keyLeftCtrl  = 29
+	keyA         = 30
+	keyS         = 31
+	keyD         = 32
+	keyF         = 33
+	keyG         = 34
+	keyH         = 35
+	keyJ         = 36
+	keyK         = 37
+	keyL         = 38
 	keyLeftShift = 42
+	keyZ         = 44
+	keyX         = 45
+	keyC         = 46
+	keyV         = 47
+	keyB         = 48
+	keyN         = 49
+	keyM         = 50
 	keyLeftAlt   = 56
 	keySpace     = 57
+	keyUp        = 103
 	keyLeft      = 105
 	keyRight     = 106
-	keyUp        = 103
 	keyDown      = 108
 	keyDelete    = 111
 	keyLeftMeta  = 125
 
-	busVirtual = 0x06
+	busUSB = 0x03
+
+	inputPropPointer = 0x00
+	inputPropDirect  = 0x01
 
 	// Verified Linux uinput ioctl numbers (identical on amd64 and arm64)
 	uiDevCreate  = 0x5501
@@ -62,6 +91,7 @@ const (
 	uiSetKeyBit  = 0x40045565
 	uiSetRelBit  = 0x40045566
 	uiSetAbsBit  = 0x40045567
+	uiSetPropBit = 0x4004556e
 )
 
 type inputID struct {
@@ -71,159 +101,210 @@ type inputID struct {
 	Version uint16
 }
 
-// Legacy uinput_user_dev works universally on every Linux 4.x/5.x/6.x kernel (amd64 & arm64)
-// without needing architecture-specific struct alignment for UI_DEV_SETUP.
+// Legacy uinput_user_dev works universally on every Linux 4.x/5.x/6.x kernel (amd64 & arm64).
 type uinputUserDev struct {
-	Name       [80]byte
-	ID         inputID
-	FFEffects  uint32
-	AbsMax     [64]int32
-	AbsMin     [64]int32
-	AbsFuzz    [64]int32
-	AbsFlat    [64]int32
+	Name      [80]byte
+	ID        inputID
+	FFEffects uint32
+	AbsMax    [64]int32
+	AbsMin    [64]int32
+	AbsFuzz   [64]int32
+	AbsFlat   [64]int32
 }
 
-type inputEvent struct {
-	Sec   int64
-	Usec  int64
-	Type  uint16
-	Code  uint16
-	Value int32
-}
-
-// VirtualInput provides zero-CGo kernel /dev/uinput relative mouse/keyboard + absolute touch devices.
+// VirtualInput manages clean, separate libinput-compatible /dev/uinput devices:
+//   - mouseFD: pure relative pointer (ID_INPUT_MOUSE=1, BUS_USB, INPUT_PROP_POINTER)
+//   - kbdFD:   pure keyboard (ID_INPUT_KEYBOARD=1, BUS_USB)
+//   - absFD:   optional absolute pointer (never fails mouse creation)
+//
+// Separating mouse and keyboard avoids the classic libinput quirk where mixing 248 keyboard
+// keys onto a BUS_VIRTUAL mouse causes Wayland/Hyprland to drop relative pointer moves.
 type VirtualInput struct {
-	mu     sync.Mutex
-	relFD  *os.File
-	absFD  *os.File
-	avail  bool
-	reason string
+	mu           sync.Mutex
+	mouseFD      *os.File
+	kbdFD        *os.File
+	absFD        *os.File
+	avail        bool
+	reason       string
+	lastTry      time.Time
+	scrollAccumY int32
+	scrollAccumX int32
 }
 
 func NewVirtualInput() *VirtualInput {
 	v := &VirtualInput{}
-	relFD, err := openUinputRelKeyboard()
-	if err != nil {
-		v.reason = fmt.Sprintf("/dev/uinput unavailable (%v) — run install-omarchy.sh to grant input group access", err)
-		return v
-	}
-	absFD, err := openUinputAbsPointer()
-	if err != nil {
-		_ = relFD.Close()
-		v.reason = fmt.Sprintf("/dev/uinput abs device failed (%v)", err)
-		return v
-	}
-	v.relFD = relFD
-	v.absFD = absFD
-	v.avail = true
+	v.initLocked()
 	return v
+}
+
+func (v *VirtualInput) initLocked() {
+	v.lastTry = time.Now()
+	if v.mouseFD == nil {
+		mfd, err := openUinputMouse()
+		if err != nil {
+			v.avail = false
+			v.reason = fmt.Sprintf("/dev/uinput unavailable (%v) — run: sudo setfacl -m u:$USER:rw /dev/uinput", err)
+			return
+		}
+		v.mouseFD = mfd
+		log.Printf("[jync-linux] /dev/uinput mouse device ready (Jync Virtual Mouse)")
+	}
+	if v.kbdFD == nil {
+		if kfd, err := openUinputKeyboard(); err == nil {
+			v.kbdFD = kfd
+		} else {
+			log.Printf("[jync-linux] /dev/uinput keyboard warning: %v", err)
+		}
+	}
+	if v.absFD == nil {
+		if afd, err := openUinputAbsPointer(); err == nil {
+			v.absFD = afd
+		}
+	}
+	v.avail = true
+	v.reason = ""
+}
+
+// Reinit forces an immediate retry of /dev/uinput device creation (e.g. after fixing permissions).
+func (v *VirtualInput) Reinit() (bool, string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.avail {
+		v.initLocked()
+	}
+	return v.avail, v.reason
+}
+
+func (v *VirtualInput) ensureReadyLocked() bool {
+	if v.mouseFD != nil {
+		return true
+	}
+	if time.Since(v.lastTry) >= 3*time.Second {
+		v.initLocked()
+	}
+	return v.mouseFD != nil
 }
 
 func (v *VirtualInput) Available() (bool, string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !v.avail && time.Since(v.lastTry) >= 5*time.Second {
+		v.initLocked()
+	}
 	return v.avail, v.reason
 }
 
 func (v *VirtualInput) Close() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.relFD != nil {
-		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, v.relFD.Fd(), uiDevDestroy, 0)
-		_ = v.relFD.Close()
-		v.relFD = nil
-	}
-	if v.absFD != nil {
-		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, v.absFD.Fd(), uiDevDestroy, 0)
-		_ = v.absFD.Close()
-		v.absFD = nil
-	}
+	closeUinputFD(&v.mouseFD)
+	closeUinputFD(&v.kbdFD)
+	closeUinputFD(&v.absFD)
 	v.avail = false
+}
+
+func closeUinputFD(fp **os.File) {
+	if *fp != nil {
+		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, (*fp).Fd(), uiDevDestroy, 0)
+		_ = (*fp).Close()
+		*fp = nil
+	}
 }
 
 func (v *VirtualInput) MoveRel(dx, dy int32) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.relFD == nil {
+	if !v.ensureReadyLocked() {
 		return
 	}
 	if dx != 0 {
-		writeEvent(v.relFD, evRel, relX, dx)
+		writeEvent(v.mouseFD, evRel, relX, dx)
 	}
 	if dy != 0 {
-		writeEvent(v.relFD, evRel, relY, dy)
+		writeEvent(v.mouseFD, evRel, relY, dy)
 	}
-	writeEvent(v.relFD, evSyn, synReport, 0)
+	writeEvent(v.mouseFD, evSyn, synReport, 0)
 }
 
 func (v *VirtualInput) Button(code uint16, pressed bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.relFD == nil {
+	if !v.ensureReadyLocked() {
 		return
 	}
 	val := int32(0)
 	if pressed {
 		val = 1
 	}
-	writeEvent(v.relFD, evKey, code, val)
-	writeEvent(v.relFD, evSyn, synReport, 0)
+	writeEvent(v.mouseFD, evKey, code, val)
+	writeEvent(v.mouseFD, evSyn, synReport, 0)
 }
 
 func (v *VirtualInput) Scroll(dx, dy int32) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.relFD == nil {
+	if !v.ensureReadyLocked() {
 		return
 	}
-	// Use high-resolution scroll wheel units (120 = 1 detent) for smooth Wayland scrolling
 	if dy != 0 {
-		writeEvent(v.relFD, evRel, relWheelHiRes, dy*12)
+		hiY := dy * 15
+		writeEvent(v.mouseFD, evRel, relWheelHiRes, hiY)
+		v.scrollAccumY += hiY
+		if notches := v.scrollAccumY / 120; notches != 0 {
+			writeEvent(v.mouseFD, evRel, relWheel, notches)
+			v.scrollAccumY -= notches * 120
+		}
 	}
 	if dx != 0 {
-		writeEvent(v.relFD, evRel, relHWheelHiRes, dx*12)
+		hiX := dx * 15
+		writeEvent(v.mouseFD, evRel, relHWheelHiRes, hiX)
+		v.scrollAccumX += hiX
+		if notches := v.scrollAccumX / 120; notches != 0 {
+			writeEvent(v.mouseFD, evRel, relHWheel, notches)
+			v.scrollAccumX -= notches * 120
+		}
 	}
-	writeEvent(v.relFD, evSyn, synReport, 0)
+	writeEvent(v.mouseFD, evSyn, synReport, 0)
 }
 
 func (v *VirtualInput) Key(code uint16, pressed bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.relFD == nil {
+	if !v.ensureReadyLocked() || v.kbdFD == nil {
 		return
 	}
 	val := int32(0)
 	if pressed {
 		val = 1
 	}
-	writeEvent(v.relFD, evKey, code, val)
-	writeEvent(v.relFD, evSyn, synReport, 0)
+	writeEvent(v.kbdFD, evKey, code, val)
+	writeEvent(v.kbdFD, evSyn, synReport, 0)
 }
 
 func (v *VirtualInput) KeyCombo(mods []uint16, key uint16) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.relFD == nil {
+	if !v.ensureReadyLocked() || v.kbdFD == nil {
 		return
 	}
 	for _, m := range mods {
-		writeEvent(v.relFD, evKey, m, 1)
+		writeEvent(v.kbdFD, evKey, m, 1)
 	}
-	writeEvent(v.relFD, evKey, key, 1)
-	writeEvent(v.relFD, evSyn, synReport, 0)
+	writeEvent(v.kbdFD, evKey, key, 1)
+	writeEvent(v.kbdFD, evSyn, synReport, 0)
 	time.Sleep(12 * time.Millisecond)
-	writeEvent(v.relFD, evKey, key, 0)
+	writeEvent(v.kbdFD, evKey, key, 0)
 	for i := len(mods) - 1; i >= 0; i-- {
-		writeEvent(v.relFD, evKey, mods[i], 0)
+		writeEvent(v.kbdFD, evKey, mods[i], 0)
 	}
-	writeEvent(v.relFD, evSyn, synReport, 0)
+	writeEvent(v.kbdFD, evSyn, synReport, 0)
 }
 
 // MoveAbs moves the virtual absolute pointer to normalized desktop coordinates (0..65535).
 func (v *VirtualInput) MoveAbs(x, y int32) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.absFD == nil {
+	if !v.ensureReadyLocked() || v.absFD == nil {
 		return
 	}
 	if x < 0 {
@@ -244,15 +325,19 @@ func (v *VirtualInput) MoveAbs(x, y int32) {
 func (v *VirtualInput) AbsButton(code uint16, pressed bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.absFD == nil {
+	if !v.ensureReadyLocked() {
 		return
+	}
+	target := v.absFD
+	if target == nil {
+		target = v.mouseFD
 	}
 	val := int32(0)
 	if pressed {
 		val = 1
 	}
-	writeEvent(v.absFD, evKey, code, val)
-	writeEvent(v.absFD, evSyn, synReport, 0)
+	writeEvent(target, evKey, code, val)
+	writeEvent(target, evSyn, synReport, 0)
 }
 
 func ioctl(fd uintptr, req uintptr, arg uintptr) error {
@@ -263,13 +348,13 @@ func ioctl(fd uintptr, req uintptr, arg uintptr) error {
 	return nil
 }
 
-func openUinputRelKeyboard() (*os.File, error) {
+func openUinputMouse() (*os.File, error) {
 	f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	fd := f.Fd()
-	for _, ev := range []uintptr{evKey, evRel} {
+	for _, ev := range []uintptr{evSyn, evKey, evRel} {
 		if err := ioctl(fd, uiSetEvBit, ev); err != nil {
 			_ = f.Close()
 			return nil, err
@@ -287,14 +372,41 @@ func openUinputRelKeyboard() (*os.File, error) {
 			return nil, err
 		}
 	}
-	// Enable full standard keyboard key range (1..248) for shortcuts & typing
+	_ = ioctl(fd, uiSetPropBit, inputPropPointer)
+
+	var dev uinputUserDev
+	copy(dev.Name[:], "Jync Virtual Mouse")
+	dev.ID = inputID{BusType: busUSB, Vendor: 0x4A59, Product: 0x0001, Version: 1}
+	if err := writeUserDev(f, &dev); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := ioctl(fd, uiDevCreate, 0); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func openUinputKeyboard() (*os.File, error) {
+	f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	fd := f.Fd()
+	for _, ev := range []uintptr{evSyn, evKey} {
+		if err := ioctl(fd, uiSetEvBit, ev); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
 	for k := uintptr(1); k <= 248; k++ {
 		_ = ioctl(fd, uiSetKeyBit, k)
 	}
 
 	var dev uinputUserDev
-	copy(dev.Name[:], "Jync Virtual Trackpad & Keyboard")
-	dev.ID = inputID{BusType: busVirtual, Vendor: 0x4A59, Product: 0x0001, Version: 1}
+	copy(dev.Name[:], "Jync Virtual Keyboard")
+	dev.ID = inputID{BusType: busUSB, Vendor: 0x4A59, Product: 0x0002, Version: 1}
 	if err := writeUserDev(f, &dev); err != nil {
 		_ = f.Close()
 		return nil, err
@@ -312,13 +424,13 @@ func openUinputAbsPointer() (*os.File, error) {
 		return nil, err
 	}
 	fd := f.Fd()
-	for _, ev := range []uintptr{evKey, evAbs} {
+	for _, ev := range []uintptr{evSyn, evKey, evAbs} {
 		if err := ioctl(fd, uiSetEvBit, ev); err != nil {
 			_ = f.Close()
 			return nil, err
 		}
 	}
-	for _, btn := range []uintptr{btnLeft, btnRight, btnMiddle, btnTouch} {
+	for _, btn := range []uintptr{btnLeft, btnRight, btnMiddle} {
 		if err := ioctl(fd, uiSetKeyBit, btn); err != nil {
 			_ = f.Close()
 			return nil, err
@@ -330,10 +442,11 @@ func openUinputAbsPointer() (*os.File, error) {
 			return nil, err
 		}
 	}
+	_ = ioctl(fd, uiSetPropBit, inputPropDirect)
 
 	var dev uinputUserDev
 	copy(dev.Name[:], "Jync Virtual Monitor Touch")
-	dev.ID = inputID{BusType: busVirtual, Vendor: 0x4A59, Product: 0x0002, Version: 1}
+	dev.ID = inputID{BusType: busUSB, Vendor: 0x4A59, Product: 0x0003, Version: 1}
 	dev.AbsMin[absX] = 0
 	dev.AbsMax[absX] = 65535
 	dev.AbsMin[absY] = 0

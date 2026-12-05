@@ -5,6 +5,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
+PassEnvironment=WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR
 ExecStart=/usr/local/bin/jyncd --linux-host=true
 Restart=on-failure
 RestartSec=2
