@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -103,8 +104,32 @@ func (h *Host) Stop() {
 	h.Input.Close()
 }
 
-// OnAndroidConnected refreshes Deck, Monitor list, and requests the Android app catalog.
+// sendHello identifies this host as Omarchy Linux so Android Companion adapts
+// its keyboard shortcuts, Pad gesture labels, Deck swipes, and Remembered Hosts list.
+func (h *Host) sendHello() {
+	if h.send == nil {
+		return
+	}
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "Omarchy Linux"
+	}
+	payload := map[string]any{
+		"protocolVersion": 1,
+		"deviceName":      hostname,
+		"os":              "omarchy",
+		"osVersion":       "Omarchy Linux (Hyprland)",
+		"screenWidth":     0,
+		"screenHeight":    0,
+	}
+	if f, err := protocol.NewJSONFrame(protocol.ChanControl, protocol.CtrlHello, 0, payload); err == nil {
+		h.send(f)
+	}
+}
+
+// OnAndroidConnected sends OS-aware Hello, refreshes Deck & Monitor list, and requests the Android app catalog.
 func (h *Host) OnAndroidConnected() {
+	h.sendHello()
 	h.Deck.SyncNow()
 	h.Display.RefreshDisplays(true)
 	if f, err := protocol.NewJSONFrame(protocol.ChanControl, protocol.CtrlAppCatalogReq, 0, map[string]any{}); err == nil && h.send != nil {
@@ -125,6 +150,10 @@ func (h *Host) HandleInboundFrame(frame protocol.WireFrame) {
 		h.broadcastScreenVideo(frame)
 	case protocol.ChanControl:
 		switch frame.Type {
+		case protocol.CtrlHello:
+			h.sendHello()
+			h.Deck.SyncNow()
+			h.Display.RefreshDisplays(true)
 		case protocol.CtrlDeckAction:
 			h.Deck.HandleAction(frame)
 		case protocol.CtrlMacDisplayStart, protocol.CtrlMacDisplayStop, protocol.CtrlMacDisplayKeyframe:

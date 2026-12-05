@@ -51,11 +51,12 @@ type StatusSnapshot struct {
 // Hub orchestrates the ADB tunnel, Direct LAN UDP fast-path, Direct LAN WebSocket,
 // local Mac WebSocket bridge, and HTTP/WS APIs.
 type Hub struct {
-	cfg     Config
-	adb     *adb.Manager
-	updater *updater.Manager
-	wsPort  int
-	udpPort int
+	cfg          Config
+	adb          *adb.Manager
+	updater      *updater.Manager
+	knownDevices *KnownDeviceStore
+	wsPort       int
+	udpPort      int
 
 	tokenHex string
 	token8   [protocol.UDPTokenLen]byte
@@ -126,15 +127,16 @@ func New(cfg Config) *Hub {
 	copy(tok8[:], rawTok[:protocol.UDPTokenLen])
 
 	h := &Hub{
-		cfg:         cfg,
-		adb:         adb.NewManager(cfg.ADBPath),
-		wsPort:      parsePort(cfg.HTTPAddr, 27186),
-		udpPort:     parsePort(cfg.UDPAddr, 27185),
-		tokenHex:    hex.EncodeToString(rawTok[:]),
-		token8:      tok8,
-		lastMessage: "Ready",
-		autoConnect: true,
-		eventConns:  make(map[*ws.Conn]struct{}),
+		cfg:          cfg,
+		adb:          adb.NewManager(cfg.ADBPath),
+		knownDevices: NewKnownDeviceStore(""),
+		wsPort:       parsePort(cfg.HTTPAddr, 27186),
+		udpPort:      parsePort(cfg.UDPAddr, 27185),
+		tokenHex:     hex.EncodeToString(rawTok[:]),
+		token8:       tok8,
+		lastMessage:  "Ready",
+		autoConnect:  true,
+		eventConns:   make(map[*ws.Conn]struct{}),
 	}
 	h.rttMs.Store(-1)
 	h.updater = updater.NewManager(cfg.Version, h.adb, h.ActiveDeviceSerial)
@@ -210,6 +212,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("/api/health", h.handleHealth)
 	mux.HandleFunc("/api/status", h.handleStatus)
 	mux.HandleFunc("/api/devices", h.handleDevices)
+	mux.HandleFunc("/api/devices/forget", h.handleDeviceForget)
 	mux.HandleFunc("/api/adb/install", h.handleADBInstall)
 	mux.HandleFunc("/api/adb/pair", h.handleADBPair)
 	mux.HandleFunc("/api/adb/connect", h.handleADBConnect)
@@ -492,6 +495,11 @@ func (h *Hub) handleAndroidWS(w http.ResponseWriter, r *http.Request) {
 	h.lanWSMu.Unlock()
 
 	log.Printf("[jyncd] Android Companion connected directly via LAN WebSocket (%s)", conn.RemoteAddr())
+	if serial := h.ActiveDeviceSerial(); serial != "" && conn.RemoteAddr() != nil {
+		if host, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
+			h.knownDevices.UpdateHost(serial, host, "direct_lan")
+		}
+	}
 	h.broadcastStatusEvent()
 	h.localHostMu.RLock()
 	onConn := h.localHostOnConnect
@@ -852,6 +860,7 @@ func (h *Hub) connectADBTunnel(ctx context.Context, dev adb.Device) error {
 	h.activeDevice = &dCopy
 	h.lastMessage = fmt.Sprintf("Connected to %s (ADB tunnel ready)", dev.DisplayName)
 	h.mu.Unlock()
+	h.knownDevices.Remember(dev, "", 0, "adb_tunnel")
 
 	log.Printf("[jyncd] ADB tunnel established to %s (%s)", dev.DisplayName, dev.Serial)
 	h.broadcastStatusEvent()
@@ -1040,6 +1049,7 @@ func (h *Hub) handleDevices(w http.ResponseWriter, r *http.Request) {
 			"adbInstalled": false,
 			"devices":      []adb.Device{},
 			"services":     []adb.DiscoveredService{},
+			"knownDevices": h.knownDevices.List(),
 		})
 		return
 	}
@@ -1059,7 +1069,24 @@ func (h *Hub) handleDevices(w http.ResponseWriter, r *http.Request) {
 		"adbPath":      adbPath,
 		"devices":      devs,
 		"services":     svcs,
+		"knownDevices": h.knownDevices.List(),
 	})
+}
+
+func (h *Hub) handleDeviceForget(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Serial string `json:"serial"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Serial) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "serial required"})
+		return
+	}
+	remaining := h.knownDevices.Forget(req.Serial)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "knownDevices": remaining})
 }
 
 func (h *Hub) handleADBInstall(w http.ResponseWriter, r *http.Request) {

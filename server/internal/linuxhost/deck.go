@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"dev.jync/server/internal/protocol"
 )
@@ -327,28 +329,29 @@ func (d *DeckManager) ExecuteAction(req DeckActionRequest) {
 		if addr == "" {
 			d.launchDesktopApp(req.BundleID)
 		} else {
-			// If it was parked in special:minimized, pull it back to current workspace
-			_ = d.hypr.Dispatch("movetoworkspace", "e+0,address:"+addr)
-			_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
+			d.restoreAndFocusWindow(addr)
 		}
 	case "minimize":
 		if addr != "" {
-			_ = d.hypr.Dispatch("movetoworkspacesilent", "special:minimized,address:"+addr)
+			if c := d.findClientByAddress(addr); c != nil && (c.Hidden || strings.HasPrefix(c.Workspace.Name, "special:")) {
+				d.restoreAndFocusWindow(addr)
+			} else {
+				_ = d.hypr.Dispatch("movetoworkspacesilent", "special:minimized,address:"+addr)
+			}
 		}
 	case "maximize", "toggleFullscreen":
 		if addr != "" {
-			_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
+			d.restoreAndFocusWindow(addr)
+			time.Sleep(35 * time.Millisecond)
 			_ = d.hypr.Dispatch("fullscreen", "0")
 		}
 	case "moveToLeftDisplay":
 		if addr != "" {
-			_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
-			_ = d.hypr.Dispatch("movewindow", "mon:l")
+			d.moveWindowDirection(addr, -1)
 		}
 	case "moveToRightDisplay", "moveToNextDisplay":
 		if addr != "" {
-			_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
-			_ = d.hypr.Dispatch("movewindow", "mon:r")
+			d.moveWindowDirection(addr, +1)
 		}
 	case "closeWindow":
 		if addr != "" {
@@ -364,7 +367,95 @@ func (d *DeckManager) ExecuteAction(req DeckActionRequest) {
 		}
 	}
 
-	go d.SyncNow()
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		d.SyncNow()
+	}()
+}
+
+func (d *DeckManager) findClientByAddress(addr string) *HyprClient {
+	clients, err := d.hypr.Clients()
+	if err != nil {
+		return nil
+	}
+	for i := range clients {
+		if clients[i].Address == addr {
+			return &clients[i]
+		}
+	}
+	return nil
+}
+
+func (d *DeckManager) focusedActiveWorkspaceID() int {
+	monitors, err := d.hypr.Monitors()
+	if err != nil || len(monitors) == 0 {
+		return 1
+	}
+	for _, m := range monitors {
+		if m.Focused && m.ActiveWS.ID > 0 {
+			return m.ActiveWS.ID
+		}
+	}
+	if monitors[0].ActiveWS.ID > 0 {
+		return monitors[0].ActiveWS.ID
+	}
+	return 1
+}
+
+// restoreAndFocusWindow pulls a window out of special:minimized onto the active workspace and focuses it.
+func (d *DeckManager) restoreAndFocusWindow(addr string) {
+	if c := d.findClientByAddress(addr); c != nil && (c.Hidden || strings.HasPrefix(c.Workspace.Name, "special:")) {
+		wsID := d.focusedActiveWorkspaceID()
+		_ = d.hypr.Dispatch("movetoworkspace", strconv.Itoa(wsID)+",address:"+addr)
+		time.Sleep(25 * time.Millisecond)
+	}
+	_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
+}
+
+// moveWindowDirection translates Left (-1) / Right (+1) Deck swipes cleanly on Hyprland:
+// - Multi-monitor: moves window directly to the adjacent left/right monitor's active workspace.
+// - Single-monitor: moves window directly to the previous/next Hyprland workspace (min workspace 1).
+func (d *DeckManager) moveWindowDirection(addr string, delta int) {
+	monitors, _ := d.hypr.Monitors()
+	client := d.findClientByAddress(addr)
+
+	if len(monitors) > 1 && client != nil {
+		curIdx := 0
+		for i, m := range monitors {
+			if m.ID == client.Monitor {
+				curIdx = i
+				break
+			}
+		}
+		targetIdx := curIdx + delta
+		if targetIdx < 0 {
+			targetIdx = 0
+		} else if targetIdx >= len(monitors) {
+			targetIdx = len(monitors) - 1
+		}
+		if targetIdx != curIdx {
+			targetWS := monitors[targetIdx].ActiveWS.ID
+			if targetWS > 0 {
+				_ = d.hypr.Dispatch("movetoworkspace", strconv.Itoa(targetWS)+",address:"+addr)
+				time.Sleep(25 * time.Millisecond)
+				_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
+				return
+			}
+		}
+	}
+
+	// Single-monitor (or already at edge monitor): shift across Hyprland workspaces cleanly!
+	curWS := d.focusedActiveWorkspaceID()
+	if client != nil && client.Workspace.ID > 0 {
+		curWS = client.Workspace.ID
+	}
+	targetWS := curWS + delta
+	if targetWS < 1 {
+		targetWS = 1
+	}
+	_ = d.hypr.Dispatch("movetoworkspace", strconv.Itoa(targetWS)+",address:"+addr)
+	time.Sleep(25 * time.Millisecond)
+	_ = d.hypr.Dispatch("focuswindow", "address:"+addr)
 }
 
 func (d *DeckManager) launchDesktopApp(id string) {

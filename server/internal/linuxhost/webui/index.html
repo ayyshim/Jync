@@ -1234,6 +1234,7 @@
       </div>
 
       <div id="heroDiscovered" class="row" style="justify-content:center;margin-top:8px"></div>
+      <div id="heroKnownDevices" class="row" style="justify-content:center;margin-top:6px"></div>
 
       <div class="sys-banner" id="sysWarnBanner">
         <span id="sysWarnText"></span>
@@ -1510,6 +1511,7 @@
   </div>
   <div class="mono" id="pairFeedback" style="font-size:12px;color:var(--cyan)"></div>
   <div id="modalDiscovered"></div>
+  <div id="modalKnownDevices"></div>
 </div>
 
 <script>
@@ -2370,11 +2372,29 @@ async function refreshAll() {
     // Discovered mDNS services
     const svcs = (devs.services || []).filter(s => s.host && s.port);
     const discHtml = svcs.map(s =>
-      `<button class="btn" style="padding:6px 12px;font-size:12px" onclick="document.getElementById('pairAddr').value='${esc(s.host)}:${s.port}';${s.kind === 'connect' ? `connectDevice('${esc(s.host)}',${s.port})` : 'openPairModal()'}">${s.kind === 'pair' ? 'Pair' : 'Connect'} ${esc(s.host)}:${s.port}</button>`
+      `<button class="btn" style="padding:6px 12px;font-size:12px" data-svc-host="${esc(s.host)}" data-svc-port="${s.port}" data-svc-kind="${esc(s.kind)}">${s.kind === 'pair' ? 'Pair' : 'Connect'} ${esc(s.host)}:${s.port}</button>`
     ).join('');
     document.getElementById('heroDiscovered').innerHTML = connected ? '' : discHtml;
     document.getElementById('modalDiscovered').innerHTML = svcs.length
       ? `<div class="mono" style="font-size:11.5px;color:var(--muted);margin-bottom:8px">Discovered on LAN:</div><div class="row">${discHtml}</div>`
+      : '';
+
+    // Remembered Android devices (persisted in ~/.config/jync/known_devices.json)
+    const knownList = devs.knownDevices || [];
+    const renderKnownChips = list => list.slice(0, 6).map(k => {
+      const addr = (k.lastHost && k.lastPort > 0) ? `${k.lastHost}:${k.lastPort}` : (k.lastHost || '');
+      const sub = addr ? ` · ${addr}` : '';
+      return `<span class="row" style="gap:4px">
+        <button class="btn" style="padding:6px 12px;font-size:12px" data-known-connect="${esc(k.serial)}" data-known-host="${esc(k.lastHost||'')}" data-known-port="${k.lastPort||0}">↺ ${esc(k.displayName || k.serial)}<span class="mono" style="opacity:.65;font-size:11px">${esc(sub)}</span></button>
+        <button class="btn btn-icon" style="width:26px;height:26px;font-size:11px;opacity:.75" title="Forget device" data-known-forget="${esc(k.serial)}">✕</button>
+      </span>`;
+    }).join('');
+    const knownHtml = renderKnownChips(knownList);
+    document.getElementById('heroKnownDevices').innerHTML = (!connected && knownList.length)
+      ? `<div style="width:100%;font-size:11px;color:var(--muted);margin-bottom:2px">Remembered Devices</div>${knownHtml}`
+      : '';
+    document.getElementById('modalKnownDevices').innerHTML = knownList.length
+      ? `<div class="mono" style="font-size:11.5px;color:var(--muted);margin-bottom:8px">Remembered Devices:</div><div class="row">${knownHtml}</div>`
       : '';
 
     // System diagnostics banner
@@ -2479,6 +2499,35 @@ function connectEventsWS() {
 
 window.addEventListener('resize', () => {
   if (STATE.tab === 'monitor') renderMonitorCanvas(true);
+});
+
+document.addEventListener('click', async ev => {
+  const svcBtn = ev.target.closest('button[data-svc-host]');
+  if (svcBtn) {
+    const host = svcBtn.dataset.svcHost;
+    const port = parseInt(svcBtn.dataset.svcPort || '0', 10);
+    document.getElementById('pairAddr').value = `${host}:${port}`;
+    if (svcBtn.dataset.svcKind === 'connect') connectDevice(host, port);
+    else openPairModal();
+    return;
+  }
+  const connKnown = ev.target.closest('button[data-known-connect]');
+  if (connKnown) {
+    const serial = connKnown.dataset.knownConnect;
+    const host = connKnown.dataset.knownHost;
+    const port = parseInt(connKnown.dataset.knownPort || '0', 10);
+    if (host && port > 0) {
+      connectDevice(host, port);
+    } else {
+      await post('/api/adb/connect', { serial });
+      closeOverlays();
+    }
+    return;
+  }
+  const forgetKnown = ev.target.closest('button[data-known-forget]');
+  if (forgetKnown) {
+    await post('/api/devices/forget', { serial: forgetKnown.dataset.knownForget });
+  }
 });
 
 updateBackdrop();
